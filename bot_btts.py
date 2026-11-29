@@ -539,7 +539,13 @@ COUNTRY_WORDS = {
     "Argentina": ("argentina", "argentine", "argentinian"),
 }
 
-# ---- 6.6.0 : cotes réelles (optionnel, The Odds API) ----
+# ---- 6.6.0 : cotes réelles (Stake prioritaire, The Odds API en secours) ----
+STAKE_API_KEY = os.getenv("STAKE_API_KEY", "").strip()
+STAKE_API_BASE_URL = os.getenv(
+    "STAKE_API_BASE_URL", "https://sportsbook-api.stake.com"
+).rstrip("/")
+STAKE_API_LANGUAGE = "fr"
+STAKE_MAX_ODDS_AGE_SECONDS = 5 * 60
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "").strip()
 ODDS_BASE_URL = "https://api.the-odds-api.com/v4"
 ODDS_REGIONS = "eu"
@@ -616,8 +622,10 @@ FIELDS_V63 = [
 # 6.4.0 : home_id / away_id (vérification tirs cadrés) et odds_taken
 # (cote réellement jouée, à remplir à la main pour le vrai ROI, ex : 1,45)
 FIELDS = FIELDS_V63 + ["home_id", "away_id", "odds_taken"]
-# 6.8.0 : vraie cote marché (The Odds API) enregistrée automatiquement
+# 6.8.0 : vraie cote marché enregistrée automatiquement
 FIELDS = FIELDS + ["odds_market"]
+# Fournisseur explicite : Stake ou The Odds API, jamais une ambiguïté.
+FIELDS = FIELDS + ["odds_provider"]
 # 6.9.0 : tickets où figure la ligne (jour / mega / safe, séparés par ;)
 FIELDS = FIELDS + ["tickets"]
 
@@ -3547,6 +3555,188 @@ def detail_lines(result, info):
 # ---------------- COTES RÉELLES (optionnel, 6.6.0) ----------------
 
 ODDS_STATE = {"sports": None, "events": {}}
+STAKE_STATE = {"tournaments": None, "events": {}, "providers": {}}
+ODDS_PROVIDER_BY_KEY = {}
+
+
+def stake_get(path, params=None):
+    """Appel public Stake avec X-API-Key, sans jamais journaliser la clé."""
+    if not STAKE_API_KEY:
+        return None, {}
+    try:
+        response = requests.get(
+            f"{STAKE_API_BASE_URL}/{path.lstrip('/')}",
+            params=params or {},
+            headers={"X-API-Key": STAKE_API_KEY, "Accept": "application/json"},
+            timeout=TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        error(f"Stake : erreur reseau {type(exc).__name__}")
+        return None, {}
+    headers = getattr(response, "headers", None) or {}
+    if not response.ok:
+        # Le secret n'est jamais inclus dans le message d'erreur.
+        error(f"Stake : HTTP {response.status_code}")
+        return None, headers
+    try:
+        payload = response.json()
+    except (ValueError, TypeError):
+        return None, headers
+    return payload if isinstance(payload, dict) else None, headers
+
+
+def stake_pages(path, limit=30):
+    """Lire toutes les pages d'une liste Stake, en respectant nextOffset."""
+    items = []
+    offset = 0
+    for _ in range(40):
+        payload, _ = stake_get(path, {"limit": limit, "offset": offset})
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            return items
+        for item in payload["data"]:
+            if isinstance(item, dict):
+                if payload.get("lastUpdatedAt") is not None:
+                    item = dict(item)
+                    item["_lastUpdatedAt"] = payload.get("lastUpdatedAt")
+                items.append(item)
+        page = payload.get("pagination") or {}
+        if not page.get("hasNextPage"):
+            break
+        next_offset = page.get("nextOffset")
+        if next_offset is None or next_offset == offset:
+            break
+        offset = next_offset
+    return items
+
+
+def stake_tournaments():
+    if STAKE_STATE["tournaments"] is None:
+        STAKE_STATE["tournaments"] = stake_pages(
+            f"{STAKE_API_LANGUAGE}/sports/football/tournaments"
+        )
+    return STAKE_STATE["tournaments"]
+
+
+def stake_tournament_candidates(fixture):
+    """Retenir les tournois Stake dont le nom ressemble à la ligue SportAPI."""
+    wanted = set(norm_text(fixture.get("league_name")).split())
+    wanted -= {"league", "division", "football", "men"}
+    if not wanted:
+        return []
+    scored = []
+    for tournament in stake_tournaments():
+        name = norm_text(tournament.get("name"))
+        tokens = set(name.split())
+        score = len(wanted & tokens)
+        if score:
+            scored.append((score, tournament))
+    scored.sort(key=lambda item: (-item[0], len(str(item[1].get("name")))))
+    return [item[1] for item in scored[:3]]
+
+
+def stake_events(fixture):
+    """Charger les matchs de quelques tournois pertinents, puis les mettre en cache."""
+    if not STAKE_API_KEY:
+        return []
+    events = []
+    for tournament in stake_tournament_candidates(fixture):
+        tournament_id = str(tournament.get("id") or "")
+        if not tournament_id:
+            continue
+        if tournament_id not in STAKE_STATE["events"]:
+            STAKE_STATE["events"][tournament_id] = stake_pages(
+                f"{STAKE_API_LANGUAGE}/sports/football/tournaments/{quote(tournament_id, safe='')}/matches"
+            )
+        events.extend(
+            normalized
+            for raw in STAKE_STATE["events"][tournament_id]
+            for normalized in [stake_event_as_odds_event(raw)]
+            if normalized
+        )
+    return events
+
+
+def stake_event_teams(event):
+    competitors = event.get("competitors") or []
+    home = next((c.get("name") for c in competitors if c.get("role") == "home"), None)
+    away = next((c.get("name") for c in competitors if c.get("role") == "away"), None)
+    return home, away
+
+
+def stake_event_as_odds_event(event):
+    home, away = stake_event_teams(event)
+    if not home or not away:
+        return None
+    return {
+        "home_team": home,
+        "away_team": away,
+        "commence_time": event.get("startsAt"),
+        "offers": event.get("offers") or [],
+        "lastUpdatedAt": event.get("lastUpdatedAt") or event.get("_lastUpdatedAt"),
+    }
+
+
+def stake_market_price(event, market):
+    """Extraire une cote décimale Stake d'un marché Match Winner/Total Goals."""
+    normalized = stake_event_as_odds_event(event) if "competitors" in event else event
+    if not normalized:
+        return None
+    home = normalized.get("home_team")
+    away = normalized.get("away_team")
+    prices = []
+    for offer in normalized.get("offers") or []:
+        if not isinstance(offer, dict) or offer.get("status") != "open":
+            continue
+        offer_name = norm_text(offer.get("name"))
+        for selection in offer.get("selections") or []:
+            if not isinstance(selection, dict) or not selection.get("available", True):
+                continue
+            price = number(selection.get("decimalOdds"))
+            if price is None or price <= 1:
+                continue
+            name = selection.get("name")
+            line = number(selection.get("line"))
+            if market == "over15" and ("total" in offer_name or "goals" in offer_name) and line == 1.5 and norm_text(name) == "over":
+                prices.append(price)
+            elif market == "over25" and ("total" in offer_name or "goals" in offer_name) and line == 2.5 and norm_text(name) == "over":
+                prices.append(price)
+            elif market == "win_home" and ("winner" in offer_name or "match result" in offer_name) and same_team(name, home):
+                prices.append(price)
+            elif market == "win_away" and ("winner" in offer_name or "match result" in offer_name) and same_team(name, away):
+                prices.append(price)
+    return min(prices) if prices else None
+
+
+def stake_event_fresh(event):
+    updated = event.get("lastUpdatedAt")
+    if not updated:
+        return True
+    try:
+        stamp = datetime.fromisoformat(str(updated).replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds()
+        return 0 <= age <= STAKE_MAX_ODDS_AGE_SECONDS
+    except (TypeError, ValueError):
+        return False
+
+
+def real_stake_odds_for(fixture, markets):
+    if not STAKE_API_KEY:
+        return {}
+    event = find_event(stake_events(fixture), fixture)
+    if not event or not stake_event_fresh(event):
+        return {}
+    prices = {}
+    for market in markets:
+        price = stake_market_price(event, market)
+        if price:
+            prices[market] = price
+    if prices:
+        fid = str(fixture.get("id"))
+        for market in prices:
+            ODDS_PROVIDER_BY_KEY[(fid, market)] = "stake"
+    return prices
 
 
 def odds_get(path, params):
@@ -3734,19 +3924,34 @@ def real_odds_for(fixture, markets):
     """Vraies cotes {marché: cote} d'un match ({} si pas de clé / marché)."""
     # 6.9.0 : aucun appel pour les marchés que l'API ne couvre pas
     markets = [m for m in markets or [] if m in REAL_ODDS_MARKETS]
-    if not ODDS_API_KEY or not markets:
+    if not markets:
         return {}
+
+    # Stake.com est la référence demandée : on ne mélange jamais ses prix
+    # avec ceux de l'agrégateur. Le repli n'intervient que si Stake ne renvoie
+    # pas ce match ou ce marché.
+    stake_prices = real_stake_odds_for(fixture, markets)
+    fid = str(fixture.get("id"))
+    for market in stake_prices:
+        ODDS_PROVIDER_BY_KEY[(fid, market)] = "stake"
+    if stake_prices:
+        for market in markets:
+            if market not in stake_prices:
+                ODDS_PROVIDER_BY_KEY.pop((str(fixture.get("id")), market), None)
+
     key = odds_sport_key(fixture)
-    if not key:
-        return {}
+    fallback_markets = [m for m in markets if m not in stake_prices]
+    if not fallback_markets or not ODDS_API_KEY or not key:
+        return stake_prices
     event = find_event(odds_events(key), fixture)
     if not event:
-        return {}
-    prices = {}
-    for market in markets:
+        return stake_prices
+    prices = dict(stake_prices)
+    for market in fallback_markets:
         price = market_price(event, market)
         if price:
             prices[market] = price
+            ODDS_PROVIDER_BY_KEY[(fid, market)] = "the_odds_api"
     return prices
 
 
@@ -4624,6 +4829,9 @@ def write_journal(all_results, selected, today, ticket=(), market_odds=None, ext
             row["published"] = "2"
         if not row.get("odds_market") and market_odds and key in market_odds and market_odds[key]:
             row["odds_market"] = f"{market_odds[key]:.2f}"
+        provider = ODDS_PROVIDER_BY_KEY.get(key)
+        if provider and (key in (market_odds or {}) or row.get("odds_market")):
+            row["odds_provider"] = provider
 
     for result in all_results:
         fixture = result["fixture"]
@@ -4640,6 +4848,7 @@ def write_journal(all_results, selected, today, ticket=(), market_odds=None, ext
             "away_id": str(fixture.get("away_id") or ""),
             "odds_taken": "",
             "odds_market": "",
+            "odds_provider": "",
         }
 
         all_markets = dict(result["probabilities"])
@@ -4669,6 +4878,7 @@ def write_journal(all_results, selected, today, ticket=(), market_odds=None, ext
             rows.append({
                 **base_info,
                 "odds_market": f"{price:.2f}" if price else "",
+                "odds_provider": ODDS_PROVIDER_BY_KEY.get((fid, market), "") if price else "",
                 "tickets": ";".join(sorted(tags.get((fid, market), ()))),
                 "market": market,
                 "player": "",
