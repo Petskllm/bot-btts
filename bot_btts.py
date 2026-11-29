@@ -467,6 +467,16 @@ SAFE_ABSENCES_ACTIF = False
 SAFE_ABSENCE_MAX_CALLS = 20
 SAFE_ABSENCE_CANDIDATES = 6
 SAFE_MARKETS = ("home", "away", "over15")
+# Montante quotidienne : paliers figés et envoyés toutes les 2 heures.
+MONTANTE_ACTIF = os.getenv("MONTANTE_ACTIF", "1").strip().lower() not in {"0", "false", "no"}
+MONTANTE_FILE = "data/montante.json"
+MONTANTE_MAX_PALIERS = max(1, min(7, int(os.getenv("MONTANTE_MAX_PALIERS", "7"))))
+MONTANTE_INTERVAL_HOURS = max(1, float(os.getenv("MONTANTE_INTERVAL_HOURS", "2")))
+MONTANTE_MIN_LEG_ODDS = 1.30
+MONTANTE_TARGET_MIN_ODDS = 1.70
+MONTANTE_TARGET_MAX_ODDS = 2.20
+MONTANTE_MAX_LEGS = 3
+MONTANTE_ALLOWED_MARKETS = ("home", "away", "over15", "win_home", "win_away")
 # 6.10.0 : 🎯 FUN JOURNÉE : tous les marchés analysés, cote juste minimale 1,50
 DAYFUN_ACTIF = True
 DAYFUN_MAX_LEGS = 6
@@ -786,8 +796,124 @@ def send_chunk(chunk, attempts=3):
     raise RuntimeError("Telegram " + last)
 
 
+def _montante_now(now=None):
+    now = now or datetime.now(PARIS)
+    return now.astimezone(PARIS) if now.tzinfo else now.replace(tzinfo=PARIS)
+
+def load_montante(today=None):
+    data = read_json(MONTANTE_FILE, {})
+    if not isinstance(data, dict) or data.get("date") != (today or paris_today()).isoformat():
+        return None
+    if not isinstance(data.get("paliers"), list):
+        return None
+    return data
+
+def _montante_leg(result, candidate):
+    fixture = result.get("fixture") or {}
+    return {
+        "fixture": {
+            "id": fixture.get("id"), "home_team": fixture.get("home_team"),
+            "away_team": fixture.get("away_team"), "league_name": fixture.get("league_name"),
+            "league_id": fixture.get("league_id"), "kickoff_utc": fixture.get("kickoff_utc"),
+        },
+        "market": candidate.get("market"), "prob": float(candidate.get("prob", 0)),
+        "odds": float(candidate.get("odds") or 1 / candidate["prob"]),
+        "real": False,
+    }
+
+def _montante_runtime_leg(raw):
+    fixture = dict(raw.get("fixture") or {})
+    return {"result": {"fixture": fixture}, "market": raw.get("market"),
+            "prob": float(raw.get("prob") or 0), "odds": float(raw.get("odds") or 0),
+            "real": bool(raw.get("real"))}
+
+def build_montante(all_results, now, max_paliers=None):
+    """Construit jusqu'à 7 paliers figés, 2 jambes privilégiées, 3 maximum.
+    Les marchés BTTS et over25 sont explicitement exclus."""
+    max_paliers = max_paliers or MONTANTE_MAX_PALIERS
+    pool = []
+    for result in all_results:
+        fixture = result.get("fixture") or {}
+        if not ticket_window_ok(kickoff_of(fixture), now) or not ticket_league_ok(fixture):
+            continue
+        candidates = [c for c in result.get("candidates", [])
+                      if c.get("market") in MONTANTE_ALLOWED_MARKETS
+                      and c.get("market") not in {"btts", "over25"}
+                      and float(c.get("prob") or 0) > 0
+                      and 1 / float(c["prob"]) >= MONTANTE_MIN_LEG_ODDS - 1e-9]
+        if not candidates:
+            continue
+        candidate = max(candidates, key=lambda c: (float(c.get("score") or 0), float(c.get("prob") or 0)))
+        candidate = dict(candidate, odds=1 / float(candidate["prob"]), real=False)
+        pool.append((result, candidate))
+    pool.sort(key=lambda x: (-float(x[1].get("score") or 0), -float(x[1].get("prob") or 0), str(x[0]["fixture"].get("id"))))
+    paliers = []
+    used = set()
+    for size in (2, 3):
+        for combo in itertools.combinations(pool, size):
+            ids = {str(r["fixture"].get("id")) for r, _ in combo}
+            if ids & used:
+                continue
+            total = math.prod(c["odds"] for _, c in combo)
+            if MONTANTE_TARGET_MIN_ODDS - 1e-9 <= total <= MONTANTE_TARGET_MAX_ODDS + 1e-9:
+                paliers.append((combo, total))
+            if len(paliers) >= max_paliers * 3:
+                break
+        if len(paliers) >= max_paliers * 3:
+            break
+    paliers.sort(key=lambda x: (abs(x[1] - 1.95), -sum(float(c.get("prob") or 0) for _, c in x[0]), len(x[0])))
+    selected = []
+    for combo, total in paliers:
+        ids = {str(r["fixture"].get("id")) for r, _ in combo}
+        if ids & used:
+            continue
+        used |= ids
+        selected.append({"legs": [_montante_leg(r, c) for r, c in combo], "total_odds": round(total, 4)})
+        if len(selected) >= max_paliers:
+            break
+    return selected
+
+def montante_message(palier, index, total):
+    lines = [f"📈 MONTANTE · PALIER {index}/{total}"]
+    legs = [_montante_runtime_leg(x) for x in palier.get("legs", [])]
+    for n, leg in enumerate(legs, 1):
+        fixture = leg["result"]["fixture"]
+        _, head, league = match_head(fixture)
+        lines.append(f"{n}. {head}")
+        if league:
+            lines.append(league)
+        lines.append(f"• {tg_labels(fixture).get(leg['market'], leg['market'])} : {leg['prob']:.0%} · cote juste {fmt_odds(leg['odds'])} (estim.)")
+    lines.append(f"💰 Cote totale visée : {fmt_odds(palier.get('total_odds'))}")
+    lines.append("⚠️ Vérifie la cote bookmaker et les compositions avant de jouer.")
+    return "\n".join(lines)
+
+def montante_due(data, now):
+    if not data:
+        return True
+    last = data.get("last_sent_at")
+    if not last:
+        return True
+    try:
+        stamp = datetime.fromisoformat(str(last))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=PARIS)
+        return (_montante_now(now) - stamp.astimezone(PARIS)).total_seconds() >= MONTANTE_INTERVAL_HOURS * 3600 - 1
+    except (TypeError, ValueError):
+        return True
+
+def send_next_montante(data, now):
+    index = int(data.get("next_index", 0))
+    paliers = data.get("paliers") or []
+    if index >= len(paliers):
+        return False
+    send_message(montante_message(paliers[index], index + 1, len(paliers)))
+    data["next_index"] = index + 1
+    data["last_sent_at"] = _montante_now(now).isoformat()
+    write_json(MONTANTE_FILE, data)
+    return True
+
 def current_slot(now=None):
-    """Créneau d'envoi (heure de Paris) : midi (08-15h59), soir (16-21h59), nuit."""
+    """Créneau historique conservé pour compatibilité avec le journal Safe."""
     now = (now or datetime.now(PARIS)).astimezone(PARIS)
     if RUN_START_HOUR <= now.hour < 16:
         return "midi"
@@ -4605,7 +4731,7 @@ def extra_ticket_blocks(title, legs, target=None, note=None, empty="Pas assez de
 
 
 def build_light_message(selected, partial, ticket=None, summary=None, enrich=None, today=None,
-                        mega=None, safe=None, dayfun=None, frozen_kinds=None):
+                        mega=None, safe=None, dayfun=None, frozen_kinds=None, montante=None):
     """Message Telegram (6.6.2) : présentation par heure et par match,
     sans forme / enjeu. Les blocs sont séparés par une ligne vide, ce qui
     permet de couper le message entre deux matchs."""
@@ -4715,6 +4841,8 @@ def build_light_message(selected, partial, ticket=None, summary=None, enrich=Non
             mark_boost=True,
         ))
 
+    if montante:
+        blocks.append(montante_message(montante["palier"], montante["index"], montante["total"]))
     footer = []
     if summary and summary.get("markets"):
         n = sum(s["n"] for s in summary["markets"].values())
@@ -4958,6 +5086,13 @@ def main():
     # 6.6.0 : cache disque + budget du jour
     load_disk_cache(today)
     init_budget()
+    if MONTANTE_ACTIF:
+        data = load_montante(today)
+        if data and montante_due(data, now) and int(data.get("next_index", 0)) < len(data.get("paliers") or []):
+            send_next_montante(data, now)
+            save_disk_cache()
+            save_usage(count_run=True)
+            return
     did_send = False
     try:
         did_send = bool(run(now, today, is_manual=is_manual))
@@ -4990,7 +5125,7 @@ def run(now, today, is_manual=False):
         )
         return False
 
-    if already_sent(today, slot):
+    if already_sent(today, slot) and (not MONTANTE_ACTIF or load_montante(today)):
         print(f"Message deja envoye pour le creneau {slot} (FORCE_SEND=1 pour forcer).", flush=True)
         return False
 
@@ -5243,6 +5378,16 @@ def run(now, today, is_manual=False):
     print("DIAGNOSTIC :", dict(REASONS), flush=True)
     print("ERREURS :", ERRORS, flush=True)
 
+    montante_payload = None
+    if MONTANTE_ACTIF:
+        montante_data = load_montante(today)
+        if not montante_data:
+            paliers = build_montante(all_results, publication_time)
+            montante_data = {"date": today.isoformat(), "created_at": publication_time.isoformat(), "last_sent_at": None, "next_index": 0, "paliers": paliers}
+            write_json(MONTANTE_FILE, montante_data)
+        if montante_data and int(montante_data.get("next_index", 0)) < len(montante_data.get("paliers") or []):
+            idx = int(montante_data.get("next_index", 0))
+            montante_payload = {"palier": montante_data["paliers"][idx], "index": idx + 1, "total": len(montante_data["paliers"])}
     fiche = write_fiches(
         selected, enrich, ticket, PARTIAL, analysed, len(eligible), summary, now,
         mega=mega, safe=safe, dayfun=dayfun, frozen_kinds=frozen_kinds,
@@ -5252,8 +5397,14 @@ def run(now, today, is_manual=False):
 
     send_message(build_light_message(
         selected, PARTIAL, ticket, summary, enrich, today,
-        mega=mega, safe=safe, dayfun=dayfun, frozen_kinds=frozen_kinds,
+        mega=mega, safe=safe, dayfun=dayfun, frozen_kinds=frozen_kinds, montante=montante_payload,
     ))
+    if montante_payload:
+        data = load_montante(today)
+        if data:
+            data["next_index"] = int(data.get("next_index", 0)) + 1
+            data["last_sent_at"] = _montante_now(now).isoformat()
+            write_json(MONTANTE_FILE, data)
     mark_sent(today, slot)
     return True
 
