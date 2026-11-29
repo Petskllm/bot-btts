@@ -16,11 +16,21 @@ class TicketMarketTests(unittest.TestCase):
                 fixture = {"league_name": league, "league_id": None}
                 self.assertFalse(bot_btts.ticket_league_ok(fixture))
 
-    def test_only_normal_predictions_and_dayfun_are_active(self):
+    def test_safe_and_dayfun_are_active(self):
         self.assertFalse(bot_btts.TICKET_ACTIF)
         self.assertFalse(bot_btts.MEGA_ACTIF)
-        self.assertFalse(bot_btts.SAFE_ACTIF)
+        self.assertTrue(bot_btts.SAFE_ACTIF)
         self.assertTrue(bot_btts.DAYFUN_ACTIF)
+
+    def test_safe_is_short_and_targets_a_low_combined_odds(self):
+        self.assertEqual(bot_btts.SAFE_MIN_LEGS, 2)
+        self.assertEqual(bot_btts.SAFE_MAX_LEGS, 3)
+        self.assertEqual(bot_btts.SAFE_MIN_LEG_ODDS, 1.30)
+        self.assertEqual(bot_btts.SAFE_TARGET_MIN_ODDS, 1.70)
+        self.assertEqual(bot_btts.SAFE_TARGET_MAX_ODDS, 2.20)
+        self.assertEqual(bot_btts.SAFE_MARKETS, ("home", "away", "over15"))
+        self.assertNotIn("btts", bot_btts.SAFE_MARKETS)
+        self.assertNotIn("over25", bot_btts.SAFE_MARKETS)
 
     def test_dayfun_has_six_places_and_high_odds_floor(self):
         self.assertEqual(bot_btts.DAYFUN_TARGET_ODDS, 10.0)
@@ -48,7 +58,7 @@ class TicketMarketTests(unittest.TestCase):
     def test_all_ticket_families_reject_low_odds(self):
         self.assertEqual(bot_btts.MIN_LEG_ODDS, 1.25)
         self.assertEqual(bot_btts.TICKET_MIN_LEG_ODDS, 1.25)
-        self.assertEqual(bot_btts.SAFE_MIN_LEG_ODDS, 1.25)
+        self.assertEqual(bot_btts.SAFE_MIN_LEG_ODDS, 1.30)
         self.assertEqual(bot_btts.DAYFUN_MIN_LEG_ODDS, 1.50)
 
     def test_low_real_odds_are_marked_unplayable_in_messages(self):

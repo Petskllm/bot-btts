@@ -453,17 +453,20 @@ MEGA_MAX_LEG_ODDS = 3.00          # plafond : pas de grosse cote au hasard
 MEGA_MIN_PROB = 0.55              # proba modèle minimum par sélection
 MEGA_MIN_FORM = 0.60              # forme stricte sur les 5 derniers
 MEGA_POOL = 24
-# 6.9.5 : 🛡️ ULTRA SAFE désactivé (plus construit, plus affiché, plus d'appels absences)
-SAFE_ACTIF = False
-SAFE_MAX_LEGS = 2
-SAFE_MIN_LEG_ODDS = MIN_LEG_ODDS
-SAFE_MIN_PROB = 0.80
+# 6.9.5 : 🛡️ SAFE court pour montante prudente
+SAFE_ACTIF = True
+SAFE_MIN_LEGS = 2
+SAFE_MAX_LEGS = 3
+SAFE_MIN_LEG_ODDS = 1.30
+SAFE_TARGET_MIN_ODDS = 1.70
+SAFE_TARGET_MAX_ODDS = 2.20
+SAFE_MIN_PROB = 0.68
 SAFE_FORM_MIN_SCORED = 4
 SAFE_FORM_MIN_CONCEDED = 3
 SAFE_ABSENCES_ACTIF = False
 SAFE_ABSENCE_MAX_CALLS = 20
 SAFE_ABSENCE_CANDIDATES = 6
-SAFE_MARKETS = ("home", "away")
+SAFE_MARKETS = ("home", "away", "over15")
 # 6.10.0 : 🎯 FUN JOURNÉE : tous les marchés analysés, cote juste minimale 1,50
 DAYFUN_ACTIF = True
 DAYFUN_MAX_LEGS = 6
@@ -2142,11 +2145,16 @@ def build_mega(all_results, now, exclude_ids=None):
 
 
 def safe_form_ok(result, market):
-    """6.9.3 : forme 4/5 minimum de l'équipe qui doit marquer (et >= 3/5 encaissés en face)."""
+    """Forme stricte pour le Safe : équipe fiable ou total de buts confirmé."""
     home_form = result.get("home_form")
     away_form = result.get("away_form")
     if not home_form or not away_form:
         return False
+    if market == "over15":
+        return (
+            home_form["n"] >= 4 and away_form["n"] >= 4
+            and (home_form["o15"] + away_form["o15"]) / 2 >= 0.70
+        )
     side = "home" if market == "home" else "away"
     team = home_form if side == "home" else away_form
     opp = away_form if side == "home" else home_form
@@ -2196,9 +2204,8 @@ def _safe_absence_adjust(result, candidate, today):
 
 
 def build_safe(all_results, now, today=None):
-    """6.9.3 : 🛡️ ULTRA SAFE. Équipe +0,5 but uniquement, SAFE_MAX_LEGS
-    matchs max : proba >= 80 %, forme 4/5, cote >= 1,20 (sinon écarté),
-    vérification légère des absences dans la limite du quota."""
+    """Construit le Safe : 2 jambes privilégiées, 3 au maximum, cote totale
+    recherchée entre 1,70 et 2,20 sans compléter artificiellement le ticket."""
     raw_pool = []
     for result in all_results:
         fixture = result["fixture"]
@@ -2212,27 +2219,52 @@ def build_safe(all_results, now, today=None):
             if not safe_form_ok(result, candidate["market"]):
                 continue
             raw_pool.append((result, dict(candidate)))
-    raw_pool.sort(key=lambda item: (-item[1]["prob"], -item[1]["score"]))
-
-    combo = []
-    seen = set()
-    checked = 0
+    # Une seule proposition par match : la mieux notée, pour éviter deux
+    # marchés corrélés dans le même Safe.
+    best_by_fixture = {}
     for result, candidate in raw_pool:
         fid = str(result["fixture"].get("id"))
-        if fid in seen:
+        current = best_by_fixture.get(fid)
+        if current is None or (candidate["score"], candidate["prob"]) > (
+                current[1]["score"], current[1]["prob"]):
+            best_by_fixture[fid] = (result, candidate)
+
+    pool = sorted(
+        best_by_fixture.values(),
+        key=lambda item: (-item[1]["score"], -item[1]["prob"]),
+    )[:SAFE_ABSENCE_CANDIDATES]
+    adjusted = []
+    for result, candidate in pool:
+        candidate, ok = _safe_absence_adjust(result, candidate, today)
+        if not ok:
+            REASONS["Ultra safe : écarté après absences"] += 1
             continue
-        seen.add(fid)
-        if checked < SAFE_ABSENCE_CANDIDATES:
-            checked += 1
-            candidate, ok = _safe_absence_adjust(result, candidate, today)
-            if not ok:
-                REASONS["Ultra safe : écarté après absences"] += 1
-                continue
-        candidate.update(odds=1 / candidate["prob"], real=False)
-        combo.append((result, candidate))
-        if len(combo) >= SAFE_MAX_LEGS:
-            break
-    return finish_legs(combo)
+        odds = 1 / candidate["prob"]
+        if odds < SAFE_MIN_LEG_ODDS - 1e-9:
+            continue
+        candidate.update(odds=odds, real=False)
+        adjusted.append((result, candidate))
+
+    combinations = []
+    for size in range(SAFE_MIN_LEGS, SAFE_MAX_LEGS + 1):
+        for combo in itertools.combinations(adjusted, size):
+            total = math.prod(leg[1]["odds"] for leg in combo)
+            if SAFE_TARGET_MIN_ODDS - 1e-9 <= total <= SAFE_TARGET_MAX_ODDS + 1e-9:
+                combinations.append((combo, total))
+    if not combinations:
+        return []
+    # Deux jambes sont préférées ; ensuite on maximise la solidité et on se
+    # rapproche du milieu de la fourchette sans rechercher une grosse cote.
+    chosen, _ = max(
+        combinations,
+        key=lambda item: (
+            -len(item[0]),
+            sum(leg[1]["prob"] for leg in item[0]),
+            sum(leg[1]["score"] for leg in item[0]),
+            -abs(item[1] - 1.95),
+        ),
+    )
+    return finish_legs(list(chosen))
 
 
 def dayfun_boost_ok(result, candidate):
@@ -5102,9 +5134,18 @@ def run(now, today, is_manual=False):
             ticket = []
             error(f"Ticket impossible : {type(exc).__name__} {exc}")
 
-    # 6.9.5 : méga fun + fun journée (figés dès leur 1re publication du jour).
-    # Ultra safe désactivé : pas de construction, pas d'appels absences.
-    mega = dayfun = None
+    # 6.9.5 : Safe, méga fun et fun journée (figés dès leur 1re publication).
+    safe = mega = dayfun = None
+    if SAFE_ACTIF:
+        if "safe" in frozen_kinds:
+            safe = legs_from_frozen_rows(frozen["safe"])
+            print("SAFE : déjà publié aujourd'hui (figé).", flush=True)
+        else:
+            try:
+                safe = build_safe(all_results, publication_time, today=today)
+            except Exception as exc:
+                safe = []
+                error(f"Safe impossible : {type(exc).__name__} {exc}")
     if MEGA_ACTIF:
         if "mega" in frozen_kinds:
             mega = legs_from_frozen_rows(frozen["mega"])
@@ -5158,6 +5199,10 @@ def run(now, today, is_manual=False):
         for leg in (mega or []):
             if leg.get("real"):
                 market_odds[(str(leg["result"]["fixture"].get("id")), leg["market"])] = leg["odds"]
+    if "safe" not in frozen_kinds:
+        for leg in (safe or []):
+            if leg.get("real"):
+                market_odds[(str(leg["result"]["fixture"].get("id")), leg["market"])] = leg["odds"]
     for fid, info in enrich.items():
         if fid.startswith("__") or not isinstance(info, dict):
             continue
@@ -5168,6 +5213,8 @@ def run(now, today, is_manual=False):
         extra_tickets = {}
         if mega is not None and "mega" not in frozen_kinds:
             extra_tickets["mega"] = mega
+        if safe is not None and "safe" not in frozen_kinds:
+            extra_tickets["safe"] = safe
         if dayfun is not None and "dayfun" not in frozen_kinds:
             extra_tickets["dayfun"] = dayfun
         write_journal(
@@ -5198,14 +5245,14 @@ def run(now, today, is_manual=False):
 
     fiche = write_fiches(
         selected, enrich, ticket, PARTIAL, analysed, len(eligible), summary, now,
-        mega=mega, dayfun=dayfun, frozen_kinds=frozen_kinds,
+        mega=mega, safe=safe, dayfun=dayfun, frozen_kinds=frozen_kinds,
     )
     if fiche:
         print("FICHE :", fiche, flush=True)
 
     send_message(build_light_message(
         selected, PARTIAL, ticket, summary, enrich, today,
-        mega=mega, dayfun=dayfun, frozen_kinds=frozen_kinds,
+        mega=mega, safe=safe, dayfun=dayfun, frozen_kinds=frozen_kinds,
     ))
     mark_sent(today, slot)
     return True
