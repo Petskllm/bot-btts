@@ -461,23 +461,28 @@ SAFE_ABSENCES_ACTIF = False
 SAFE_ABSENCE_MAX_CALLS = 20
 SAFE_ABSENCE_CANDIDATES = 6
 SAFE_MARKETS = ("home", "away")
-# 6.9.6 : 🎯 FUN JOURNÉE mixte (jusqu'à 7 solides + 3 boosts, toute la journée)
+# 6.10.0 : 🎯 FUN JOURNÉE value : uniquement des marchés priciables
 DAYFUN_ACTIF = True
-DAYFUN_MAX_LEGS = 10
-DAYFUN_SOLID_LEGS = 8             # sélections principales (61–66,7 %, cote juste >= 1,50)
-DAYFUN_BOOST_LEGS = 2             # au plus 2 sélections valeur entre 61 % et 70 %
-DAYFUN_MIN_LEGS = 6               # en dessous : ticket plus court, ou rien si < DAYFUN_HARD_MIN
+DAYFUN_MAX_LEGS = 5
+DAYFUN_SOLID_LEGS = 4             # sélections principales (>= 68 %, avec vraie cote value)
+DAYFUN_BOOST_LEGS = 1             # au plus 1 sélection valeur
+DAYFUN_MIN_LEGS = 4               # ticket plus court refusé
 DAYFUN_HARD_MIN = 4               # moins de 4 sélections : pas de ticket, juste une note
-DAYFUN_MIN_PROB = 0.61
-DAYFUN_MIN_LEG_ODDS = 1.50
-DAYFUN_MARKETS = ("home", "away", "over15")
+DAYFUN_MIN_PROB = 0.68
+DAYFUN_MIN_LEG_ODDS = 1.35
+# `home` / `away` signifient « équipe marque », marchés absents de
+# The Odds API. Les remplaçant par les victoires 1X2 permet d'exiger une
+# vraie cote et une vraie marge, au lieu de fabriquer une cote juste.
+DAYFUN_MARKETS = ("over15", "win_home", "win_away")
 DAYFUN_MAX_PROB = 1 / DAYFUN_MIN_LEG_ODDS
-DAYFUN_EXTRA_MARKETS = ("btts",)
-DAYFUN_BOOST_MIN_PROB = 0.61
-DAYFUN_BOOST_MIN_ODDS = 1.50         # cote juste minimale de chaque jambe
+DAYFUN_EXTRA_MARKETS = ()
+DAYFUN_BOOST_MIN_PROB = 0.68
+DAYFUN_BOOST_MIN_ODDS = 1.35         # cote juste minimale de chaque jambe
 DAYFUN_BOOST_MAX_ODDS = 2.20
-DAYFUN_BOOST_MARKETS = ("home", "over15")
-DAYFUN_TARGET_ODDS = 30.0         # cote cible minimale du combiné journée
+DAYFUN_BOOST_MARKETS = ("over15", "win_home", "win_away")
+DAYFUN_TARGET_ODDS = 10.0         # cible indicative, jamais au détriment de la probabilité
+DAYFUN_REQUIRE_REAL_ODDS = True
+DAYFUN_MIN_EDGE = 0.05           # cote réelle >= cote juste + 5 %
 TICKET_KIND_LABELS = {
     "jour": "Jour", "mega": "Méga fun", "dayfun": "Fun journée", "safe": "Ultra safe",
 }
@@ -486,7 +491,7 @@ TICKET_TAGS_SINCE = (6, 9)        # colonne tickets remplie depuis 6.9.0
 REAL_ODDS_MARKETS = {"over15", "over25", "win_home", "win_away"}
 # 6.9.7 : over25 reste suivi en pronostic simple, mais est retire de tous les
 # tickets apres un ROI negatif sur les cotes reelles disponibles.
-TICKET_EXCLUDED_MARKETS = {"over25"}
+TICKET_EXCLUDED_MARKETS = {"over25", "btts"}
 
 def ticket_market_allowed(candidate):
     """Marchés autorisés dans les tickets, distincts des pronostics simples."""
@@ -594,7 +599,7 @@ MAX_API_CALLS = 600 if MODE_SANS_LIMITE else 350
 MAX_SETTLE_DATES = 8
 PENDING_EXPIRY_DAYS = 7
 FINISHED_STATUSES = {"FT", "AET", "PEN", "PENS", "AP", "AFTER_PEN", "AFTER_ET", "FINISHED"}
-MODEL_VERSION = "6.9.6"
+MODEL_VERSION = "6.10.0"
 MIN_INTERVAL = 0.5
 MAX_RUNTIME_SECONDS = 1080 if MODE_SANS_LIMITE else 600
 TIMEOUT = 20
@@ -2242,12 +2247,42 @@ def is_boost_leg(leg):
     return DAYFUN_BOOST_MIN_ODDS - 1e-9 <= odds <= DAYFUN_BOOST_MAX_ODDS + 1e-9
 
 
+def price_dayfun_pool(pool):
+    """Garde uniquement les jambes du Fun dont la vraie cote offre une marge."""
+    if not DAYFUN_REQUIRE_REAL_ODDS:
+        return pool
+    priced, cache = [], {}
+    for result, candidate in pool:
+        market = candidate.get("market")
+        fixture = result.get("fixture") or {}
+        if market not in REAL_ODDS_MARKETS:
+            continue
+        key = (str(fixture.get("id")), market)
+        if key not in cache:
+            try:
+                cache[key] = real_odds_for(fixture, [market]).get(market)
+            except Exception as exc:
+                error(f"Cote Fun impossible : {type(exc).__name__} {exc}")
+                cache[key] = None
+        price = cache[key]
+        fair = 1 / candidate["prob"] if candidate.get("prob") else 0
+        if not price or price < DAYFUN_MIN_LEG_ODDS - 1e-9:
+            continue
+        if price < fair * (1 + DAYFUN_MIN_EDGE) - 1e-9:
+            continue
+        updated = dict(candidate)
+        updated.update(odds=price, real=True, edge=price / fair - 1)
+        priced.append((result, updated))
+    return priced
+
+
 def build_dayfun(all_results, now, exclude_ids=None):
-    """6.9.6 : 🎯 FUN JOURNÉE mixte. Jusqu'à 7 sélections solides (>= 70 %,
-    équipe +0,5 / +1,5) et jusqu'à 3 boosts (cote juste vers 1,70-2,20, >= 55 %,
-    +2,5 ou victoire, forme ok). Une sélection par match, toute la journée,
-    sans appel cotes ni absences, distinct du ticket du jour et du méga fun.
-    On vise 40-60 de cote ; s'il manque des boosts, on publie le réel."""
+    """6.10.0 : Fun journée court, priciable et orienté value.
+
+    Les sélections sont limitées à ``over15`` et aux victoires 1X2, marchés
+    couverts par The Odds API. Une seule sélection par match est retenue,
+    puis une vraie cote avec au moins 5 % d'edge sur la cote juste est exigée.
+    Le ticket reste distinct du ticket du jour et du méga fun."""
     exclude_ids = {str(i) for i in (exclude_ids or [])}
     allowed_solid = set(DAYFUN_MARKETS) | set(DAYFUN_EXTRA_MARKETS)
     pref = {m: i for i, m in enumerate(DAYFUN_MARKETS)}
@@ -2284,8 +2319,10 @@ def build_dayfun(all_results, now, exclude_ids=None):
         if best_boost:
             best_boost.update(odds=1 / best_boost["prob"], real=False, boost=True)
             boosts.append((result, best_boost))
-    solids.sort(key=lambda item: (-item[1]["odds"], -item[1].get("score", 0)))
-    boosts.sort(key=lambda item: (-item[1]["odds"], -item[1].get("score", 0)))
+    solids = price_dayfun_pool(solids)
+    boosts = price_dayfun_pool(boosts)
+    solids.sort(key=lambda item: (-(item[1].get("edge") or 0), -item[1]["prob"], -item[1].get("score", 0)))
+    boosts.sort(key=lambda item: (-(item[1].get("edge") or 0), -item[1]["prob"], -item[1].get("score", 0)))
     picked, seen = [], set()
     for result, candidate in solids:
         if len([c for _, c in picked if not c.get("boost")]) >= DAYFUN_SOLID_LEGS:
