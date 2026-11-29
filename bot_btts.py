@@ -354,8 +354,11 @@ NON_LEAGUE_PATTERN = re.compile(
 
 # 6.5.0 : bonus de CLASSEMENT (pas de probabilité) selon ton bilan 30 jours
 MARKET_RANK_BONUS = {"home": 0.03, "away": 0.01}
-# 6.5.0 : marchés calculés et journalisés mais jamais proposés
+# 6.5.0 : marchés calculés et journalisés mais jamais proposés comme pronostics
+# simples. Ils restent disponibles pour le Fun, qui accepte tous les marchés
+# analysés par le modèle.
 NOT_PROPOSED = {"home15", "away15"}
+FUN_ONLY_MARKETS = {"home15", "away15"}
 # 6.8.1 : marchés sans vraie cote sur The Odds API gratuite -> plus proposés
 REMOVED_MARKETS = {"home15", "away15"}
 
@@ -461,27 +464,29 @@ SAFE_ABSENCES_ACTIF = False
 SAFE_ABSENCE_MAX_CALLS = 20
 SAFE_ABSENCE_CANDIDATES = 6
 SAFE_MARKETS = ("home", "away")
-# 6.10.0 : 🎯 FUN JOURNÉE value : uniquement des marchés priciables
+# 6.10.0 : 🎯 FUN JOURNÉE : tous les marchés analysés, cote juste minimale 1,50
 DAYFUN_ACTIF = True
-DAYFUN_MAX_LEGS = 5
-DAYFUN_SOLID_LEGS = 4             # sélections principales (>= 68 %, avec vraie cote value)
-DAYFUN_BOOST_LEGS = 1             # au plus 1 sélection valeur
-DAYFUN_MIN_LEGS = 4               # ticket plus court refusé
-DAYFUN_HARD_MIN = 4               # moins de 4 sélections : pas de ticket, juste une note
-DAYFUN_MIN_PROB = 0.68
-DAYFUN_MIN_LEG_ODDS = 1.35
-# `home` / `away` signifient « équipe marque », marchés absents de
-# The Odds API. Les remplaçant par les victoires 1X2 permet d'exiger une
-# vraie cote et une vraie marge, au lieu de fabriquer une cote juste.
-DAYFUN_MARKETS = ("over15", "win_home", "win_away")
+DAYFUN_MAX_LEGS = 6
+DAYFUN_SOLID_LEGS = 6             # jusqu'à 6 sélections intéressantes
+DAYFUN_BOOST_LEGS = 0             # pas de sélection forcée en supplément
+DAYFUN_MIN_LEGS = 1               # le Fun peut rester court si l'offre est limitée
+DAYFUN_HARD_MIN = 1               # aucun ticket artificiellement complété
+DAYFUN_MIN_PROB = 0.50
+DAYFUN_MIN_LEG_ODDS = 1.50
+DAYFUN_MARKETS = (
+    "home", "away", "over15", "over25", "btts",
+    "win_home", "win_away", "home15", "away15",
+)
 DAYFUN_MAX_PROB = 1 / DAYFUN_MIN_LEG_ODDS
 DAYFUN_EXTRA_MARKETS = ()
-DAYFUN_BOOST_MIN_PROB = 0.68
-DAYFUN_BOOST_MIN_ODDS = 1.35         # cote juste minimale de chaque jambe
+DAYFUN_BOOST_MIN_PROB = 0.50
+DAYFUN_BOOST_MIN_ODDS = 1.50         # cote juste minimale de chaque jambe
 DAYFUN_BOOST_MAX_ODDS = 2.20
-DAYFUN_BOOST_MARKETS = ("over15", "win_home", "win_away")
+DAYFUN_BOOST_MARKETS = DAYFUN_MARKETS
 DAYFUN_TARGET_ODDS = 10.0         # cible indicative, jamais au détriment de la probabilité
-DAYFUN_REQUIRE_REAL_ODDS = True
+# Plusieurs marchés Fun (dont home/away et équipe +1,5) n'ont pas de cote
+# bookmaker dans The Odds API : on conserve la cote juste du modèle.
+DAYFUN_REQUIRE_REAL_ODDS = False
 DAYFUN_MIN_EDGE = 0.05           # cote réelle >= cote juste + 5 %
 TICKET_KIND_LABELS = {
     "jour": "Jour", "mega": "Méga fun", "dayfun": "Fun journée", "safe": "Ultra safe",
@@ -1772,7 +1777,8 @@ def ticket_candidates(probabilities, extra, home_form, away_form, motivation=Non
     candidates = []
     for market, form_rate in form.items():
         p = prob.get(market)
-        if p is None or market in blocked or market in NOT_PROPOSED:
+        if p is None or market in blocked or (
+                market in NOT_PROPOSED and market not in FUN_ONLY_MARKETS):
             continue
         if market == "btts" and p < BTTS_TICKET_MIN_PROB:
             continue
