@@ -467,20 +467,21 @@ def brier(rows):
     return sum((r["p"] - r["hit"]) ** 2 for r in rows) / len(rows)
 
 
-def baseline_brier(rows):
-    """Brier d'une prévision constante (taux moyen du marché)."""
-    total = 0.0
+def baseline_brier(rows, reference_rows):
+    """Brier d'un taux constant appris hors échantillon, par marché."""
+    if not rows:
+        return float("nan")
 
+    rates = {}
     for market in MARKETS:
-        subset = [r for r in rows if r["market"] == market]
+        reference = [r for r in reference_rows if r["market"] == market]
+        if reference:
+            rates[market] = sum(r["hit"] for r in reference) / len(reference)
 
-        if not subset:
-            continue
-
-        rate = sum(r["hit"] for r in subset) / len(subset)
-        total += sum((rate - r["hit"]) ** 2 for r in subset)
-
-    return total / len(rows) if rows else float("nan")
+    scored = [r for r in rows if r["market"] in rates]
+    if not scored:
+        return float("nan")
+    return sum((rates[r["market"]] - r["hit"]) ** 2 for r in scored) / len(scored)
 
 
 BANDS = [0.0, 0.50, 0.60, 0.65, 0.70, 0.72, 0.75, 0.80, 0.85, 0.90, 1.01]
@@ -627,12 +628,14 @@ def main():
     out(f"Matchs analysables (historique suffisant) : {analysable}")
     out(f"Ligues concernees : {len({m['league_id'] for m in test_matches})}")
 
-    out("\n--- 1. Le modele apporte-t-il quelque chose ? ---")
-    model_score = brier(rows_all)
-    base_score = baseline_brier(rows_all)
+    out("\n--- 1. Le modele apporte-t-il quelque chose ? (validation temporelle) ---")
+    rows_tune = evaluate(prepared_tune, CURRENT)
+    rows_valid = evaluate(prepared_valid, CURRENT)
+    model_score = brier(rows_valid)
+    base_score = baseline_brier(rows_valid, rows_tune)
     skill = 1 - model_score / base_score
     out(
-        f"Brier modele={model_score:.5f} | prevision constante={base_score:.5f} "
+        f"Brier modele={model_score:.5f} | constante apprise sur la moitie ancienne={base_score:.5f} "
         f"| gain={skill:+.1%} (positif = le modele fait mieux)"
     )
 

@@ -62,13 +62,14 @@ YOUTH_PATTERN = re.compile(
 )
 
 PRIORS = {"gf": 1.35, "ga": 1.35, "btts": 0.52, "over15": 0.75}
+EXTRA_ADJUST = {"home15": 0.05, "away15": -0.04}
 
 # Paramètres actuels du bot (point de départ)
 CURRENT = {
     "history_n": 10,
     "min_history": 6,
     "venue_n": 6,
-    "decay": 0.90,
+    "decay": 0.95,
     "prior_k": 4.0,
     "venue_cap": 0.50,
 }
@@ -384,6 +385,7 @@ def profile(history, venue, day, P):
         key: (1 - venue_weight) * overall[key] + venue_weight * local[key]
         for key in overall
     }
+    result["venue_n"] = len(local_matches)
 
     n = len(recent)
 
@@ -401,7 +403,7 @@ def estimate(home, away):
     lambda_away = (away["gf"] + home["ga"]) / 2
     total = lambda_home + lambda_away
 
-    return {
+    extra = {
         "over25": 1 - math.exp(-total) * (1 + total + total ** 2 / 2),
         "over35": 1 - math.exp(-total) * (
             1 + total + total ** 2 / 2 + total ** 3 / 6
@@ -413,6 +415,9 @@ def estimate(home, away):
             + 0.25 * (home["over15"] + away["over15"]) / 2
         ),
     }
+    for market, shift in EXTRA_ADJUST.items():
+        extra[market] = min(max(extra[market] + shift, 0.0), 0.95)
+    return extra
 
 
 # ================= EVALUATION =================
