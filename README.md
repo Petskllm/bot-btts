@@ -2,7 +2,7 @@
 
 Bot de pronostics football qui analyse les matchs du jour et publie ses
 sélections sur Telegram. Données via [SportAPI.ai](https://sportapi.ai),
-cotes réelles optionnelles via [The Odds API](https://the-odds-api.com).
+cotes via Stake si configuré et The Odds API pour les marchés couverts.
 
 ## Fonctionnalités
 
@@ -15,9 +15,11 @@ cotes réelles optionnelles via [The Odds API](https://the-odds-api.com).
 - **Tickets multiples** :
   - 🎟️ **Ticket du jour** — 4 matchs, cote visée ~10
   - 🎉 **Méga Fun** — cote ≥ 50, sélections solides (forme ≥ 60 %)
-  - 🎯 **Fun Journée** — jusqu'à 10 jambes (solides + boosts)
-- **Cotes réelles** (optionnel) via The Odds API : cote bookmaker affichée
-  si disponible, sinon cote minimale estimée (préfixe `~`).
+  - 🎯 **Fun Journée** — 10 à 15 matchs distincts, BTTS Oui ou plus de 2,5.
+    Chaque jambe exige une cote réelle d'au moins 1,80 et 5 % de valeur.
+    Aucun ticket si moins de 10 matchs passent les filtres.
+- **Cotes réelles** : Stake en priorité; The Odds API en secours pour ses
+  marchés couverts. BTTS n'est retenu que si Stake fournit une cote valide.
 - **Journal & bilan** : `data/predictions.csv` (pronostics + résultats),
   `data/bilan.csv` (ROI, calibration, score de Brier sur 30 jours).
 - **Gestion du quota API** : cache disque, lecture des en-têtes
@@ -30,7 +32,8 @@ cotes réelles optionnelles via [The Odds API](https://the-odds-api.com).
 - Python 3.11+
 - Une clé **SportAPI.ai**
 - Un **bot Telegram** (token + chat_id du canal/chat cible)
-- *(Optionnel)* Une clé **The Odds API** pour les cotes réelles
+- *(Optionnel)* `STAKE_API_KEY` pour les cotes BTTS de Stake
+- *(Optionnel)* Une clé **The Odds API** pour les marchés couverts
 - *(Optionnel)* `API_FOOTBALL_KEY` pour vérifier les matchs et la couverture
   d'une seconde source documentée.
 

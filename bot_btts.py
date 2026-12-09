@@ -16,12 +16,12 @@ from api_football_btts import format_report as format_api_football_report
 from api_football_btts import validate_fixtures as validate_api_football_fixtures
 
 # ============================================================
-# BOT FOOTBALL — SPORTAPI — VERSION 6.9.2
+# BOT FOOTBALL — SPORTAPI — VERSION 6.11.0
 #
 # Marchés :
 # - Domicile +0,5 but (72-85 %)
 # - Extérieur +0,5 but (72-85 %)
-# - BTTS Oui (72-85 %)
+# - BTTS Oui (Fun Journée uniquement, avec cote réelle)
 # - Plus de 1,5 but (72-85 %)
 # - Équipe : plus de 2,5 tirs cadrés (70 % minimum)
 #
@@ -91,9 +91,9 @@ from api_football_btts import validate_fixtures as validate_api_football_fixture
 #   ticket. La probabilité affichée et la cote min ne changent pas, et un
 #   pari doit toujours passer les filtres (72-85 %, forme, cote >= 1,25).
 #   "Extérieur +0,5" (ROI +6 %) reçoit un plus petit bonus.
-# - BTTS n'est plus proposé (1/3, ROI -53 %) ni dans les pronos ni dans le
-#   ticket. Il reste calculé et enregistré dans le journal (published = 0)
-#   pour suivre sa calibration ; les anciennes lignes BTTS restent lues.
+# - BTTS reste exclu des pronos directs et du ticket standard après un ancien
+#   bilan défavorable. Il est réactivé uniquement dans le Fun Journée, avec
+#   filtres de forme, cote réelle >= 1,80 et marge de valeur d'au moins 5 %.
 #
 # Version 6.6.0 (offre gratuite SportAPI, 3 lancements par jour) :
 # - Cache disque du jour (data/cache/, purgé après 3 jours) : équipes,
@@ -477,38 +477,36 @@ MONTANTE_TARGET_MIN_ODDS = 1.70
 MONTANTE_TARGET_MAX_ODDS = 2.20
 MONTANTE_MAX_LEGS = 3
 MONTANTE_ALLOWED_MARKETS = SAFE_MARKETS
-# 6.10.0 : 🎯 FUN JOURNÉE : tous les marchés analysés, cote juste minimale 1,50
+# 6.11.0 : 🎯 FUN JOURNÉE : BTTS Oui ou +2,5, 10 à 15 matchs différents.
+# Chaque sélection doit avoir une cote bookmaker réelle >= 1,80 et 5 % de marge.
 DAYFUN_ACTIF = True
-DAYFUN_MAX_LEGS = 6
-DAYFUN_SOLID_LEGS = 6             # jusqu'à 6 sélections intéressantes
+DAYFUN_MAX_LEGS = 15
+DAYFUN_SOLID_LEGS = 15            # jusqu'à 15 sélections filtrées
 DAYFUN_BOOST_LEGS = 0             # pas de sélection forcée en supplément
-DAYFUN_MIN_LEGS = 1               # le Fun peut rester court si l'offre est limitée
-DAYFUN_HARD_MIN = 1               # aucun ticket artificiellement complété
+DAYFUN_MIN_LEGS = 10              # pas de ticket si moins de 10 matchs qualifiés
+DAYFUN_HARD_MIN = 10              # aucun ticket artificiellement complété
 DAYFUN_MIN_PROB = 0.50
-DAYFUN_MIN_LEG_ODDS = 1.50
-DAYFUN_MARKETS = (
-    "home", "away", "over15", "over25", "btts",
-    "win_home", "win_away", "home15", "away15",
-)
-DAYFUN_MAX_PROB = 1 / DAYFUN_MIN_LEG_ODDS
+DAYFUN_MIN_LEG_ODDS = 1.80
+DAYFUN_MARKETS = ("btts", "over25")
+DAYFUN_MAX_PROB = 1.0             # la cote réelle, pas la cote juste, fixe le plancher
 DAYFUN_EXTRA_MARKETS = ()
 DAYFUN_BOOST_MIN_PROB = 0.50
 DAYFUN_BOOST_MIN_ODDS = 1.50         # cote juste minimale de chaque jambe
 DAYFUN_BOOST_MAX_ODDS = 2.20
-DAYFUN_BOOST_MARKETS = DAYFUN_MARKETS
+DAYFUN_BOOST_MARKETS = ()
 DAYFUN_TARGET_ODDS = 10.0         # cible indicative, jamais au détriment de la probabilité
-# Plusieurs marchés Fun (dont home/away et équipe +1,5) n'ont pas de cote
-# bookmaker dans The Odds API : on conserve la cote juste du modèle.
-DAYFUN_REQUIRE_REAL_ODDS = False
+# BTTS est pris seulement si Stake fournit une cote réelle. Le flux standard
+# The Odds API reste limité à h2h/totals afin de préserver le quota existant.
+DAYFUN_REQUIRE_REAL_ODDS = True
 DAYFUN_MIN_EDGE = 0.05           # cote réelle >= cote juste + 5 %
 TICKET_KIND_LABELS = {
     "jour": "Jour", "mega": "Méga fun", "dayfun": "Fun journée", "safe": "Ultra safe",
 }
 TICKET_TAGS_SINCE = (6, 9)        # colonne tickets remplie depuis 6.9.0
 # 6.9.0 : marchés que The Odds API gratuite couvre (sinon : aucun appel)
-REAL_ODDS_MARKETS = {"over15", "over25", "win_home", "win_away"}
-# 6.9.7 : over25 reste suivi en pronostic simple, mais est retire de tous les
-# tickets apres un ROI negatif sur les cotes reelles disponibles.
+REAL_ODDS_MARKETS = {"over15", "over25", "win_home", "win_away", "btts"}
+# 6.9.7 : over25 et btts restent exclus du ticket standard après un ROI
+# négatif ; ils ne sont admissibles au Fun Journée qu'avec ses filtres stricts.
 TICKET_EXCLUDED_MARKETS = {"over25", "btts"}
 
 def ticket_market_allowed(candidate):
@@ -2449,75 +2447,54 @@ def price_dayfun_pool(pool):
 
 
 def build_dayfun(all_results, now, exclude_ids=None):
-    """6.10.0 : Fun journée court, priciable et orienté value.
+    """6.11.0 : Fun journée BTTS/+2,5 de 10 à 15 matchs distincts.
 
-    Les sélections sont limitées à ``over15`` et aux victoires 1X2, marchés
-    couverts par The Odds API. Une seule sélection par match est retenue,
-    puis une vraie cote avec au moins 5 % d'edge sur la cote juste est exigée.
-    Le ticket reste distinct du ticket du jour et du méga fun."""
+    Chaque marché admissible est d'abord tarifé. On retient ensuite une seule
+    sélection par match, avec cote réelle >= 1,80 et marge d'au moins 5 %.
+    Aucun ticket n'est renvoyé si moins de dix matchs passent les filtres."""
     exclude_ids = {str(i) for i in (exclude_ids or [])}
-    allowed_solid = set(DAYFUN_MARKETS) | set(DAYFUN_EXTRA_MARKETS)
-    pref = {m: i for i, m in enumerate(DAYFUN_MARKETS)}
-    solids, boosts = [], []
+    allowed = set(DAYFUN_MARKETS) | set(DAYFUN_EXTRA_MARKETS)
+    pool = []
     for result in all_results:
         fixture = result["fixture"]
-        fid = str(fixture.get("id"))
-        if fid in exclude_ids:
+        if str(fixture.get("id")) in exclude_ids:
             continue
         if not ticket_window_ok(kickoff_of(fixture), now) or not ticket_league_ok(fixture):
             continue
-        best_solid = best_solid_key = None
-        best_boost = best_boost_key = None
         for candidate in result.get("candidates", []):
-            market = candidate["market"]
-            prob = candidate["prob"]
-            if (market in allowed_solid and DAYFUN_MIN_PROB <= prob <= DAYFUN_MAX_PROB
-                    and 1 / prob >= DAYFUN_MIN_LEG_ODDS - 1e-9):
-                key = (0 if market in pref else 1, pref.get(market, 9), -1 / prob, -candidate.get("score", 0))
-                if best_solid_key is None or key < best_solid_key:
-                    best_solid_key = key
-                    best_solid = dict(candidate)
-            if dayfun_boost_ok(result, candidate):
-                odds = 1 / prob
-                key = (-odds, -candidate.get("score", 0), -prob)
-                if best_boost_key is None or key < best_boost_key:
-                    best_boost_key = key
-                    best_boost = dict(candidate)
-        # Un match peut servir de solide ou de boost : s'il n'est pas retenu
-        # parmi les 7 solides, il reste disponible pour un boost.
-        if best_solid:
-            best_solid.update(odds=1 / best_solid["prob"], real=False, boost=False)
-            solids.append((result, best_solid))
-        if best_boost:
-            best_boost.update(odds=1 / best_boost["prob"], real=False, boost=True)
-            boosts.append((result, best_boost))
-    solids = price_dayfun_pool(solids)
-    boosts = price_dayfun_pool(boosts)
-    solids.sort(key=lambda item: (-(item[1].get("edge") or 0), -item[1]["prob"], -item[1].get("score", 0)))
-    boosts.sort(key=lambda item: (-(item[1].get("edge") or 0), -item[1]["prob"], -item[1].get("score", 0)))
-    picked, seen = [], set()
-    for result, candidate in solids:
-        if len([c for _, c in picked if not c.get("boost")]) >= DAYFUN_SOLID_LEGS:
-            break
+            market = candidate.get("market")
+            prob = candidate.get("prob") or 0.0
+            if market not in allowed or not DAYFUN_MIN_PROB <= prob <= DAYFUN_MAX_PROB:
+                continue
+            item = dict(candidate, odds=1 / prob, real=False, boost=False)
+            pool.append((result, item))
+
+    # Prix d'abord, puis meilleur signal disponible par match : si le BTTS
+    # n'a pas de cote valide, le Over 2,5 du même match reste candidat.
+    priced = price_dayfun_pool(pool)
+    best_by_fixture = {}
+    for result, candidate in priced:
         fid = str(result["fixture"].get("id"))
-        if fid in seen:
+        current = best_by_fixture.get(fid)
+        rank = (candidate.get("score", 0), candidate["prob"], candidate.get("edge", 0))
+        if current is None:
+            best_by_fixture[fid] = (result, candidate)
             continue
-        seen.add(fid)
-        picked.append((result, candidate))
-    for result, candidate in boosts:
-        if len([c for _, c in picked if c.get("boost")]) >= DAYFUN_BOOST_LEGS:
-            break
-        if len(picked) >= DAYFUN_MAX_LEGS:
-            break
-        fid = str(result["fixture"].get("id"))
-        if fid in seen:
-            continue
-        seen.add(fid)
-        picked.append((result, candidate))
-    if len(picked) < DAYFUN_HARD_MIN:
+        old = current[1]
+        old_rank = (old.get("score", 0), old["prob"], old.get("edge", 0))
+        if rank > old_rank:
+            best_by_fixture[fid] = (result, candidate)
+
+    candidates = list(best_by_fixture.values())
+    candidates.sort(key=lambda item: (
+        -(item[1].get("edge") or 0),
+        -item[1].get("score", 0),
+        -item[1]["prob"],
+    ))
+    cap = min(DAYFUN_MAX_LEGS, DAYFUN_SOLID_LEGS)
+    picked = candidates[:cap]
+    if len(picked) < max(DAYFUN_MIN_LEGS, DAYFUN_HARD_MIN):
         return []
-    # 30 est une cible préférée, pas un blocage : on publie quand même
-    # le meilleur combiné disponible si la journée offre moins de valeur.
     return finish_legs(picked)
 
 
@@ -3841,7 +3818,7 @@ def stake_event_as_odds_event(event):
 
 
 def stake_market_price(event, market):
-    """Extraire une cote décimale Stake d'un marché Match Winner/Total Goals."""
+    """Extraire une cote décimale Stake de Match Winner, Total Goals ou BTTS Oui."""
     normalized = stake_event_as_odds_event(event) if "competitors" in event else event
     if not normalized:
         return None
@@ -3863,6 +3840,14 @@ def stake_market_price(event, market):
             if market == "over15" and ("total" in offer_name or "goals" in offer_name) and line == 1.5 and norm_text(name) == "over":
                 prices.append(price)
             elif market == "over25" and ("total" in offer_name or "goals" in offer_name) and line == 2.5 and norm_text(name) == "over":
+                prices.append(price)
+            elif market == "btts" and (
+                "both teams to score" in offer_name
+                or "les deux equipes marquent" in offer_name
+                or re.search(r"\bbtts\b", offer_name)
+            ) and not any(term in offer_name for term in (
+                "1st half", "first half", "2nd half", "mi temps",
+            )) and norm_text(name) in {"yes", "oui"}:
                 prices.append(price)
             elif market == "win_home" and ("winner" in offer_name or "match result" in offer_name) and same_team(name, home):
                 prices.append(price)
@@ -4104,7 +4089,9 @@ def real_odds_for(fixture, markets):
                 ODDS_PROVIDER_BY_KEY.pop((str(fixture.get("id")), market), None)
 
     key = odds_sport_key(fixture)
-    fallback_markets = [m for m in markets if m not in stake_prices]
+    # The Odds API v4 réserve BTTS à l'endpoint par événement ; ne pas le
+    # demander ici afin de conserver le plafond de crédits quotidien.
+    fallback_markets = [m for m in markets if m not in stake_prices and m != "btts"]
     if not fallback_markets or not ODDS_API_KEY or not key:
         return stake_prices
     event = find_event(odds_events(key), fixture)
@@ -4530,7 +4517,8 @@ def build_message(selected, partial, analysed, total, ticket=None, summary=None,
         d_title = "🎯 FUN JOURNÉE (figé)" if "dayfun" in frozen_kinds else "🎯 FUN JOURNÉE"
         for block in extra_ticket_blocks(
             d_title, dayfun, None,
-            empty="Pas assez de sélections à 70 % pour un fun journée aujourd'hui.",
+            empty="Moins de 10 matchs qualifiés par les filtres BTTS/plus de 2,5 aujourd'hui.",
+            note=f"ℹ️ Cote réelle minimale : {fmt_odds(DAYFUN_MIN_LEG_ODDS)} par sélection (marge >= {DAYFUN_MIN_EDGE:.0%}).",
             mark_boost=True,
         ):
             lines.extend([block, ""])
@@ -4837,7 +4825,8 @@ def build_light_message(selected, partial, ticket=None, summary=None, enrich=Non
         d_title = "🎯 FUN JOURNÉE (figé)" if "dayfun" in frozen_kinds else "🎯 FUN JOURNÉE"
         blocks.extend(extra_ticket_blocks(
             d_title, dayfun, None,
-            empty="Pas assez de sélections à 70 % pour un fun journée aujourd'hui.",
+            empty="Moins de 10 matchs qualifiés par les filtres BTTS/plus de 2,5 aujourd'hui.",
+            note=f"ℹ️ Cote réelle minimale : {fmt_odds(DAYFUN_MIN_LEG_ODDS)} par sélection (marge >= {DAYFUN_MIN_EDGE:.0%}).",
             mark_boost=True,
         ))
 

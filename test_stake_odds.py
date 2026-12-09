@@ -48,12 +48,32 @@ class StakeOddsTests(unittest.TestCase):
                     {"name": "Over", "decimalOdds": 1.31, "available": True, "line": 1.5},
                     {"name": "Over", "decimalOdds": 1.82, "available": True, "line": 2.5},
                 ]},
+                {"name": "Both Teams To Score", "status": "open", "selections": [
+                    {"name": "Yes", "decimalOdds": 1.91, "available": True, "line": None},
+                    {"name": "No", "decimalOdds": 1.80, "available": True, "line": None},
+                ]},
+                {"name": "Both Teams To Score 1st Half", "status": "open", "selections": [
+                    {"name": "Yes", "decimalOdds": 2.50, "available": True, "line": None},
+                ]},
             ],
         }
         self.assertEqual(bot_btts.stake_market_price(event, "win_home"), 1.55)
         self.assertEqual(bot_btts.stake_market_price(event, "win_away"), 5.2)
         self.assertEqual(bot_btts.stake_market_price(event, "over15"), 1.31)
         self.assertEqual(bot_btts.stake_market_price(event, "over25"), 1.82)
+        self.assertEqual(bot_btts.stake_market_price(event, "btts"), 1.91)
+
+    def test_missing_btts_stake_price_does_not_call_the_odds_api(self):
+        fixture = {
+            "id": 42,
+            "league_name": "Premier League",
+            "home_team": "A",
+            "away_team": "B",
+        }
+        with patch.object(bot_btts, "real_stake_odds_for", return_value={}), \
+             patch.object(bot_btts, "odds_events") as odds_events:
+            self.assertEqual(bot_btts.real_odds_for(fixture, ["btts"]), {})
+        odds_events.assert_not_called()
 
     def test_match_mapping_uses_teams_and_kickoff(self):
         fixture = {

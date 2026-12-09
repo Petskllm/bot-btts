@@ -1,10 +1,11 @@
 import unittest
+from unittest.mock import patch
 
 import bot_btts
 
 
 class TicketMarketTests(unittest.TestCase):
-    def test_over25_is_kept_for_simple_predictions_but_excluded_from_tickets(self):
+    def test_over25_is_kept_for_simple_predictions_but_excluded_from_standard_tickets(self):
         self.assertIn("over25", bot_btts.CURRENT_PUBLISHED_MARKETS)
         self.assertFalse(bot_btts.ticket_market_allowed({"market": "over25"}))
         self.assertFalse(bot_btts.ticket_market_allowed({"market": "btts"}))
@@ -32,45 +33,120 @@ class TicketMarketTests(unittest.TestCase):
         self.assertNotIn("btts", bot_btts.SAFE_MARKETS)
         self.assertNotIn("over25", bot_btts.SAFE_MARKETS)
 
-    def test_dayfun_has_six_places_and_high_odds_floor(self):
-        self.assertEqual(bot_btts.DAYFUN_TARGET_ODDS, 10.0)
-        self.assertEqual(bot_btts.DAYFUN_MAX_LEGS, 6)
-        self.assertEqual(bot_btts.DAYFUN_SOLID_LEGS, 6)
-        self.assertEqual(bot_btts.DAYFUN_MIN_LEG_ODDS, 1.50)
-        self.assertAlmostEqual(bot_btts.DAYFUN_MAX_PROB, 1 / 1.50)
-        self.assertFalse(bot_btts.DAYFUN_REQUIRE_REAL_ODDS)
-        self.assertAlmostEqual(bot_btts.DAYFUN_MIN_EDGE, 0.05)
-
-    def test_dayfun_value_band_is_limited_and_form_based(self):
-        self.assertEqual(bot_btts.DAYFUN_BOOST_MIN_PROB, 0.50)
-        self.assertEqual(bot_btts.DAYFUN_BOOST_MAX_ODDS, 2.20)
+    def test_dayfun_requires_ten_to_fifteen_real_price_legs(self):
+        self.assertEqual(bot_btts.DAYFUN_MIN_LEGS, 10)
+        self.assertEqual(bot_btts.DAYFUN_HARD_MIN, 10)
+        self.assertEqual(bot_btts.DAYFUN_MAX_LEGS, 15)
+        self.assertEqual(bot_btts.DAYFUN_SOLID_LEGS, 15)
+        self.assertEqual(bot_btts.DAYFUN_MIN_LEG_ODDS, 1.80)
+        self.assertEqual(bot_btts.DAYFUN_MARKETS, ("btts", "over25"))
+        self.assertTrue(bot_btts.DAYFUN_REQUIRE_REAL_ODDS)
+        self.assertEqual(bot_btts.DAYFUN_MIN_EDGE, 0.05)
         self.assertEqual(bot_btts.DAYFUN_BOOST_LEGS, 0)
-        self.assertEqual(bot_btts.DAYFUN_BOOST_MIN_ODDS, 1.50)
-        self.assertIn("home15", bot_btts.DAYFUN_BOOST_MARKETS)
-        self.assertIn("away15", bot_btts.DAYFUN_BOOST_MARKETS)
 
-    def test_dayfun_only_uses_markets_supported_by_real_odds(self):
-        self.assertIn("home15", bot_btts.DAYFUN_MARKETS)
-        self.assertIn("away15", bot_btts.DAYFUN_MARKETS)
-        self.assertIn("over25", bot_btts.DAYFUN_MARKETS)
-        self.assertIn("btts", bot_btts.DAYFUN_MARKETS)
+    def test_dayfun_uses_only_btts_and_over25(self):
+        self.assertIn("btts", bot_btts.REAL_ODDS_MARKETS)
+        self.assertIn("over25", bot_btts.REAL_ODDS_MARKETS)
+        self.assertNotIn("home15", bot_btts.DAYFUN_MARKETS)
+        self.assertNotIn("over15", bot_btts.DAYFUN_MARKETS)
 
-    def test_all_ticket_families_reject_low_odds(self):
-        self.assertEqual(bot_btts.MIN_LEG_ODDS, 1.25)
-        self.assertEqual(bot_btts.TICKET_MIN_LEG_ODDS, 1.25)
-        self.assertEqual(bot_btts.SAFE_MIN_LEG_ODDS, 1.30)
-        self.assertEqual(bot_btts.DAYFUN_MIN_LEG_ODDS, 1.50)
+    def test_dayfun_rejects_low_real_odds_or_missing_prices(self):
+        pool = [
+            ({"fixture": {"id": "low"}}, {"market": "btts", "prob": 0.60}),
+            ({"fixture": {"id": "missing"}}, {"market": "over25", "prob": 0.60}),
+        ]
+        with patch.object(bot_btts, "real_odds_for", side_effect=[{"btts": 1.79}, {}]):
+            self.assertEqual(bot_btts.price_dayfun_pool(pool), [])
+
+    def test_dayfun_accepts_real_odds_only_with_existing_value_edge(self):
+        result = {"fixture": {"id": "ok"}}
+        candidate = {"market": "btts", "prob": 0.60, "score": 0.70}
+        with patch.object(bot_btts, "real_odds_for", return_value={"btts": 1.90}):
+            priced = bot_btts.price_dayfun_pool([(result, candidate)])
+        self.assertEqual(len(priced), 1)
+        self.assertTrue(priced[0][1]["real"])
+        self.assertEqual(priced[0][1]["odds"], 1.90)
+        self.assertGreaterEqual(priced[0][1]["edge"], bot_btts.DAYFUN_MIN_EDGE)
+
+    def _candidate_results(self, count):
+        return [
+            {
+                "fixture": {"id": str(index), "kickoff_utc": "2026-12-09T20:00:00Z"},
+                "candidates": [{"market": "over25", "prob": 0.60, "score": 0.70}],
+            }
+            for index in range(count)
+        ]
+
+    def _build_with_mock_prices(self, count):
+        def mark_priced(pool):
+            marked = []
+            for result, candidate in pool:
+                item = dict(candidate, odds=1.90, real=True, edge=0.14)
+                marked.append((result, item))
+            return marked
+
+        with patch.object(bot_btts, "ticket_window_ok", return_value=True), \
+             patch.object(bot_btts, "ticket_league_ok", return_value=True), \
+             patch.object(bot_btts, "price_dayfun_pool", side_effect=mark_priced):
+            return bot_btts.build_dayfun(self._candidate_results(count), now=None)
+
+    def test_dayfun_returns_no_ticket_with_fewer_than_ten_qualified_matches(self):
+        self.assertEqual(self._build_with_mock_prices(9), [])
+
+    def test_dayfun_caps_the_ticket_at_fifteen_distinct_matches(self):
+        legs = self._build_with_mock_prices(18)
+        self.assertEqual(len(legs), 15)
+        self.assertEqual(len({leg["result"]["fixture"]["id"] for leg in legs}), 15)
+
+    def test_dayfun_selects_only_the_better_market_per_match(self):
+        result = {
+            "fixture": {"id": "double", "kickoff_utc": "2026-12-09T20:00:00Z"},
+            "candidates": [
+                {"market": "btts", "prob": 0.61, "score": 0.65},
+                {"market": "over25", "prob": 0.60, "score": 0.75},
+            ],
+        }
+
+        def mark_priced(pool):
+            return [(r, dict(c, odds=1.90, real=True, edge=0.10)) for r, c in pool]
+
+        with patch.object(bot_btts, "ticket_window_ok", return_value=True), \
+             patch.object(bot_btts, "ticket_league_ok", return_value=True), \
+             patch.object(bot_btts, "price_dayfun_pool", side_effect=mark_priced):
+            legs = bot_btts.build_dayfun([result] + self._candidate_results(9), now=None)
+        chosen = next(leg for leg in legs if leg["result"]["fixture"]["id"] == "double")
+        self.assertEqual(chosen["market"], "over25")
+        self.assertEqual(len(legs), 10)
+
+    def test_dayfun_falls_back_when_the_better_market_has_no_valid_price(self):
+        result = {
+            "fixture": {"id": "double", "kickoff_utc": "2026-12-09T20:00:00Z"},
+            "candidates": [
+                {"market": "btts", "prob": 0.61, "score": 0.80},
+                {"market": "over25", "prob": 0.60, "score": 0.70},
+            ],
+        }
+
+        def price_only_over25(pool):
+            return [
+                (r, dict(c, odds=1.90, real=True, edge=0.10))
+                for r, c in pool if c["market"] == "over25"
+            ]
+
+        with patch.object(bot_btts, "ticket_window_ok", return_value=True), \
+             patch.object(bot_btts, "ticket_league_ok", return_value=True), \
+             patch.object(bot_btts, "price_dayfun_pool", side_effect=price_only_over25):
+            legs = bot_btts.build_dayfun([result] + self._candidate_results(9), now=None)
+        chosen = next(leg for leg in legs if leg["result"]["fixture"]["id"] == "double")
+        self.assertEqual(chosen["market"], "over25")
+        self.assertEqual(len(legs), 10)
 
     def test_low_real_odds_are_marked_unplayable_in_messages(self):
         self.assertIn("ne pas jouer", bot_btts.odds_text(0.80, 1.15))
         self.assertIn("ne pas jouer", bot_btts.tg_odds(0.80, 1.15))
         self.assertIn("value", bot_btts.tg_odds(0.80, 1.30))
 
-    def test_dayfun_no_longer_uses_over25_as_solid_or_boost(self):
-        self.assertIn("over25", bot_btts.DAYFUN_MARKETS)
-        self.assertIn("btts", bot_btts.DAYFUN_MARKETS)
-
-    def test_team_over_15_markets_are_fun_only(self):
+    def test_team_over_15_markets_remain_fun_only(self):
         self.assertIn("home15", bot_btts.FUN_ONLY_MARKETS)
         self.assertIn("away15", bot_btts.FUN_ONLY_MARKETS)
         self.assertNotIn("home15", bot_btts.CURRENT_PUBLISHED_MARKETS)
