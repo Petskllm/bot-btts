@@ -1,11 +1,11 @@
 type;market;settled;wins;hit_rate;real_odds_n;profit_1u;roi_real;warning
-published;away;477;370;0.775681;0;0.0000;;echantillon_cotes_reelles_insuffisant
-published;home;592;491;0.829392;0;0.0000;;echantillon_cotes_reelles_insuffisant
-published;over15;710;558;0.785915;0;0.0000;;echantillon_cotes_reelles_insuffisant
-published;over25;254;164;0.645669;182;-4.3800;-0.024066;ROI_negatif
+published;away;480;373;0.777083;0;0.0000;;echantillon_cotes_reelles_insuffisant
+published;home;597;495;0.829146;0;0.0000;;echantillon_cotes_reelles_insuffisant
+published;over15;713;561;0.786816;0;0.0000;;echantillon_cotes_reelles_insuffisant
+published;over25;257;166;0.645914;185;-4.6500;-0.025135;ROI_negatif
 ticket;away;12;8;0.666667;0;0.0000;;echantillon_cotes_reelles_insuffisant
 ticket;btts;14;8;0.571429;0;0.0000;;echantillon_cotes_reelles_insuffisant
-ticket;home;10;6;0.600000;0;0.0000;;echantillon_cotes_reelles_insuffisant
+ticket;home;11;6;0.545455;0;0.0000;;echantillon_cotes_reelles_insuffisant
 ticket;over15;5;4;0.800000;0;0.0000;;echantillon_cotes_reelles_insuffisant
 ticket;over25;26;12;0.461538;7;-1.3800;-0.197143;echantillon_cotes_reelles_insuffisant
 ticket;win_away;7;5;0.714286;1;-1.0000;-1.000000;echantillon_cotes_reelles_insuffisant
