@@ -895,8 +895,8 @@ def montante_message(palier, index, total):
         lines.append(f"{n}. {head}")
         if league:
             lines.append(league)
-        lines.append(f"• {tg_labels(fixture).get(leg['market'], leg['market'])} : {leg['prob']:.0%} · cote juste {fmt_odds(leg['odds'])} (estim.)")
-    lines.append(f"💰 Cote totale visée : {fmt_odds(palier.get('total_odds'))}")
+        lines.append(f"• {tg_labels(fixture).get(leg['market'], leg['market'])} : {leg['prob']:.0%} · cote indisponible")
+    lines.append("💰 Cote totale indisponible : vérifie les prix chez ton bookmaker.")
     lines.append("⚠️ Vérifie la cote bookmaker et les compositions avant de jouer.")
     return "\n".join(lines)
 
@@ -4454,9 +4454,7 @@ def ticket_lines(ticket):
         ])
         return lines
 
-    fair_total = 1.0
-    min_total = 1.0
-
+    actual_prices = []
     for index, leg in enumerate(ticket, 1):
         result = leg["result"]
         fixture = result["fixture"]
@@ -4466,8 +4464,8 @@ def ticket_lines(ticket):
         probability = leg["prob"]
         label = market_labels(fixture)[leg["market"]]
 
-        fair_total *= 1 / probability
-        min_total *= min_odds(probability)
+        price = leg.get("odds") if leg.get("real") else None
+        actual_prices.append(price if price and price > 1 else None)
 
         lines.append(f"{index}. {home} — {away} · {kickoff}")
         league = league_label(fixture)
@@ -4475,7 +4473,7 @@ def ticket_lines(ticket):
             lines.append(f"🏆 {league}")
         lines.append(
             f"• {label} : {probability:.0%}"
-            f" · cote juste {fmt_odds(1 / probability)}"
+            f" · cote {fmt_odds(price) if price and price > 1 else 'indisponible'}"
         )
 
         home_form = result.get("home_form")
@@ -4500,16 +4498,15 @@ def ticket_lines(ticket):
 
         lines.append("")
 
-    if fair_total < TICKET_TARGET_ODDS:
-        lines.append(
-            f"ℹ️ Cote cible {fmt_odds(TICKET_TARGET_ODDS)} non atteinte :"
-            " ticket le mieux noté proposé."
-        )
+    if actual_prices and all(actual_prices):
+        actual_total = math.prod(actual_prices)
+        lines.append(f"💰 Cote totale réelle du ticket : {fmt_odds(actual_total)}")
+        if actual_total < TICKET_TARGET_ODDS:
+            lines.append(f"ℹ️ Cote cible {fmt_odds(TICKET_TARGET_ODDS)} non atteinte.")
+    else:
+        lines.append("💰 Cote totale indisponible : au moins une cote bookmaker manque.")
 
     lines.extend([
-        f"🎯 Cote juste du ticket : {fmt_odds(fair_total)}"
-        f" (environ 1 chance sur {fair_total:.0f})",
-        f"💰 Ton bookmaker doit payer au moins {fmt_odds(min_total)} au total.",
         "⚠️ Petite mise seulement. Probabilités de 50 à 72 % pas encore "
         "validées. Blessures, météo et compositions ne sont pas dans les "
         "données du bot : vérifie-les avant de jouer.",
@@ -4551,10 +4548,7 @@ def build_message(selected, partial, analysed, total, ticket=None, summary=None,
         labels = market_labels(fixture)
 
         for market, probability in result["picks"]:
-            lines.append(
-                f"• {labels[market]} : {probability:.0%}"
-                f" · 💰 min {fmt_odds(min_odds(probability))}"
-            )
+            lines.append(f"• {labels[market]} : {probability:.0%}")
 
         home_form = result.get("home_form")
         away_form = result.get("away_form")
@@ -4595,7 +4589,7 @@ def build_message(selected, partial, analysed, total, ticket=None, summary=None,
         s_title = "🛡️ ULTRA SAFE (figé)" if "safe" in frozen_kinds else "🛡️ ULTRA SAFE"
         for block in extra_ticket_blocks(
             s_title, safe, None,
-            note=f"ℹ️ Cotes estimées : vérifie sur Stake ({fmt_odds(SAFE_MIN_LEG_ODDS)} min par sélection)",
+            note="ℹ️ Les cotes réelles sont à vérifier chez ton bookmaker.",
             empty="Aucune équipe assez sûre de marquer aujourd'hui.",
         ):
             lines.extend([block, ""])
@@ -4699,7 +4693,7 @@ def light_label(fixture, market, labels=LIGHT_LABELS):
 
 
 def odds_text(probability, price):
-    """'cote 1,36 ✅ value' (vraie cote) ou 'cote ~1,25' (estimation bot)."""
+    """Cote bookmaker réelle, ou indisponible si aucun prix n'a été reçu."""
     floor = min_odds(probability)
     if price:
         text = f"cote {fmt_odds(price)}"
@@ -4708,7 +4702,7 @@ def odds_text(probability, price):
         if floor is not None and price > floor:
             text += " ✅ value"
         return text
-    return f"cote ~{fmt_odds(floor)}" if floor is not None else ""
+    return "cote indisponible"
 
 
 def fmt_roi(value):
@@ -4729,7 +4723,7 @@ def tg_labels(fixture):
 
 
 def tg_odds(probability, price):
-    """'💰 cote 1,40 ✅ value' si vraie cote, sinon '💰 min 1,25'."""
+    """Affiche une cote bookmaker reçue, sans substituer une estimation."""
     if price:
         text = f"💰 cote {fmt_odds(price)}"
         floor = min_odds(probability)
@@ -4738,7 +4732,7 @@ def tg_odds(probability, price):
         if floor is not None and price > floor:
             text += " ✅ value"
         return text
-    return f"💰 min {fmt_odds(min_odds(probability))}"
+    return "💰 cote indisponible"
 
 
 def match_head(fixture):
@@ -4778,7 +4772,7 @@ def extra_ticket_blocks(title, legs, target=None, note=None, empty="Pas assez de
             if floor is not None and leg["odds"] > floor:
                 odds += " ✅ value"
         else:
-            odds = f"cote juste {fmt_odds(leg_odds(leg))} (estim.)"
+            odds = "cote indisponible"
         if mark_boost and is_boost_leg(leg):
             odds += " 🔥"
         lines = ([title] if number_ == 1 else []) + [f"{number_}. {head}"]
@@ -4791,12 +4785,18 @@ def extra_ticket_blocks(title, legs, target=None, note=None, empty="Pas assez de
         for alert in (leg.get("alerts") or []):
             lines.append(f"⚠️ {alert}")
         blocks.append("\n".join(lines))
-    total = ticket_total(legs)
-    estimate = ticket_estimated(legs)
-    if target and total < target:
-        end = [f"ℹ️ Cote {target:g} non atteinte avec sélections solides (meilleur {fmt_short(total)}{', estim.' if estimate else ''}) : combiné court retenu."]
+    actual_prices = [
+        leg.get("odds") if leg.get("real") and leg.get("odds") and leg.get("odds") > 1 else None
+        for leg in legs
+    ]
+    if actual_prices and all(actual_prices):
+        total = math.prod(actual_prices)
+        if target and total < target:
+            end = [f"ℹ️ Cote {target:g} non atteinte avec cotes réelles (meilleur {fmt_short(total)}) : combiné court retenu."]
+        else:
+            end = [f"💰 Cote totale réelle : {fmt_short(total)}"]
     else:
-        end = [f"💰 Cote totale : {fmt_short(total)}{' (estim.)' if estimate else ''}"]
+        end = ["💰 Cote totale indisponible : au moins une cote bookmaker manque."]
     end.append(f"🎯 Chance estimée : {fmt_chance(ticket_chance(legs))}")
     if note:
         end.append(note)
@@ -4871,7 +4871,7 @@ def build_light_message(selected, partial, ticket=None, summary=None, enrich=Non
                 if floor is not None and price > floor:
                     odds += " ✅ value"
             else:
-                odds = f"cote juste {fmt_odds(1 / probability)} (estim.)"
+                odds = "cote indisponible"
             lines = ([ticket_title] if number_ == 1 else []) + [f"{number_}. {head}"]
             if league:
                 lines.append(league)
@@ -4880,19 +4880,21 @@ def build_light_message(selected, partial, ticket=None, summary=None, enrich=Non
                 f" {probability:.0%} · {odds}"
             )
             blocks.append("\n".join(lines))
-        if any("real" in leg for leg in ticket):
-            total = ticket_total(ticket)
-            estimate = " (estim.)" if ticket_estimated(ticket) else ""
+        actual_prices = []
+        for leg in ticket:
+            if "real" in leg:
+                price = leg.get("odds") if leg.get("real") else None
+            else:
+                price = ticket_odds.get((str(leg["result"]["fixture"].get("id")), leg["market"]))
+            actual_prices.append(price if price and price > 1 else None)
+        if actual_prices and all(actual_prices):
+            total = math.prod(actual_prices)
+            if total >= TICKET_TARGET_ODDS:
+                blocks.append(f"💰 Cote totale réelle : {fmt_short(total)}")
+            else:
+                blocks.append(f"💰 Cote totale réelle : {fmt_short(total)} (cible {fmt_short(TICKET_TARGET_ODDS)} non atteinte)")
         else:
-            total = ticket_fair(ticket)
-            estimate = ""
-        if total >= TICKET_TARGET_ODDS:
-            blocks.append(f"💰 Cote totale : {fmt_short(total)}{estimate}")
-        else:
-            blocks.append(
-                f"💰 Cote {TICKET_TARGET_ODDS:g} non atteinte"
-                f" (meilleur {fmt_short(total)}{', estim.' if estimate else ''})"
-            )
+            blocks.append("💰 Cote totale indisponible : au moins une cote bookmaker manque.")
     elif TICKET_ACTIF:
         blocks.append(f"{ticket_title}\nPas assez de matchs exploitables.")
 
@@ -4904,7 +4906,7 @@ def build_light_message(selected, partial, ticket=None, summary=None, enrich=Non
         s_title = "🛡️ ULTRA SAFE (figé)" if "safe" in frozen_kinds else "🛡️ ULTRA SAFE"
         blocks.extend(extra_ticket_blocks(
             s_title, safe, None,
-            note=f"ℹ️ Cotes estimées : vérifie sur Stake ({fmt_odds(SAFE_MIN_LEG_ODDS)} min par sélection)",
+            note="ℹ️ Les cotes réelles sont à vérifier chez ton bookmaker.",
             empty="Aucune équipe assez sûre de marquer aujourd'hui.",
         ))
     if DAYFUN_ACTIF and dayfun is not None:
@@ -5070,7 +5072,9 @@ def write_journal(all_results, selected, today, ticket=(), market_odds=None, ext
             row["published"] = "2"
         if not row.get("odds_market") and market_odds and key in market_odds and market_odds[key]:
             row["odds_market"] = f"{market_odds[key]:.2f}"
-        provider = ODDS_PROVIDER_BY_KEY.get(key)
+        odds_market = {"home": "win_home", "away": "win_away"}.get(key[1], key[1])
+        provider_key = (key[0], odds_market)
+        provider = ODDS_PROVIDER_BY_KEY.get(key) or ODDS_PROVIDER_BY_KEY.get(provider_key)
         if provider and (key in (market_odds or {}) or row.get("odds_market")):
             row["odds_provider"] = provider
 
@@ -5113,13 +5117,15 @@ def write_journal(all_results, selected, today, ticket=(), market_odds=None, ext
                 continue
 
             price = (market_odds or {}).get((fid, market))
+            odds_market = {"home": "win_home", "away": "win_away"}.get(market, market)
+            provider = ODDS_PROVIDER_BY_KEY.get((fid, market)) or ODDS_PROVIDER_BY_KEY.get((fid, odds_market))
             base_value = (result.get("base") or {}).get(market)
             if base_value is None:
                 base_value = (result.get("base_extra") or {}).get(market, probability)
             rows.append({
                 **base_info,
                 "odds_market": f"{price:.2f}" if price else "",
-                "odds_provider": ODDS_PROVIDER_BY_KEY.get((fid, market), "") if price else "",
+                "odds_provider": provider if price else "",
                 "tickets": ";".join(sorted(tags.get((fid, market), ()))),
                 "market": market,
                 "player": "",
@@ -5411,6 +5417,10 @@ def run(now, today, is_manual=False):
                 market_odds[(str(leg["result"]["fixture"].get("id")), leg["market"])] = leg["odds"]
     if "safe" not in frozen_kinds:
         for leg in (safe or []):
+            if leg.get("real"):
+                market_odds[(str(leg["result"]["fixture"].get("id")), leg["market"])] = leg["odds"]
+    if "dayfun" not in frozen_kinds:
+        for leg in (dayfun or []):
             if leg.get("real"):
                 market_odds[(str(leg["result"]["fixture"].get("id")), leg["market"])] = leg["odds"]
     for fid, info in enrich.items():

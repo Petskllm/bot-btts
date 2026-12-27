@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 from unittest.mock import patch
 
 import bot_btts
@@ -148,6 +149,77 @@ class TicketMarketTests(unittest.TestCase):
         self.assertIn("ne pas jouer", bot_btts.odds_text(0.80, 1.15))
         self.assertIn("ne pas jouer", bot_btts.tg_odds(0.80, 1.15))
         self.assertIn("value", bot_btts.tg_odds(0.80, 1.30))
+
+    def test_missing_prices_are_unavailable_and_ticket_total_is_hidden(self):
+        fixture = {
+            "id": "missing-price",
+            "home_team": "Home FC",
+            "away_team": "Away FC",
+            "kickoff_utc": "2026-12-27T16:00:00Z",
+        }
+        result = {"fixture": fixture, "picks": [("home", 0.80)], "best": 0.80}
+        leg = {
+            "result": {"fixture": fixture},
+            "market": "home",
+            "prob": 0.80,
+            "odds": 1.25,
+            "real": False,
+        }
+
+        self.assertEqual(bot_btts.odds_text(0.80, None), "cote indisponible")
+        self.assertEqual(bot_btts.tg_odds(0.80, None), "💰 cote indisponible")
+
+        dayfun_text = "\n".join(bot_btts.extra_ticket_blocks("FUN JOURNÉE", [leg]))
+        self.assertIn("cote indisponible", dayfun_text)
+        self.assertIn("Cote totale indisponible", dayfun_text)
+        self.assertNotIn("1,25", dayfun_text)
+        self.assertNotIn("Cote totale réelle", dayfun_text)
+
+        ticket_text = "\n".join(bot_btts.ticket_lines([leg]))
+        self.assertIn("cote indisponible", ticket_text)
+        self.assertIn("Cote totale indisponible", ticket_text)
+        self.assertNotIn("1,25", ticket_text)
+
+        message = bot_btts.build_light_message(
+            [result], partial=False, today=date(2026, 12, 27), enrich={}
+        )
+        self.assertIn("cote indisponible", message)
+        self.assertNotIn("cote 1,25", message)
+
+    def test_dayfun_real_price_and_provider_are_saved_to_journal(self):
+        fixture = {
+            "id": "42",
+            "home_team": "Home FC",
+            "away_team": "Away FC",
+            "league_name": "Test League",
+            "kickoff_utc": "2026-12-27T16:00:00Z",
+        }
+        result = {
+            "fixture": fixture,
+            "probabilities": {"home": 0.80},
+            "base": {"home": 0.80},
+        }
+        leg = {
+            "result": {"fixture": fixture},
+            "market": "home",
+            "prob": 0.80,
+            "odds": 1.87,
+            "real": True,
+        }
+        saved = {}
+
+        with patch.object(bot_btts, "read_predictions", return_value=[]), \
+             patch.object(bot_btts, "write_predictions", side_effect=lambda rows: saved.update(rows=rows)), \
+             patch.dict(bot_btts.ODDS_PROVIDER_BY_KEY, {("42", "win_home"): "the_odds_api"}, clear=True):
+            bot_btts.write_journal(
+                [result], [], date(2026, 12, 27), market_odds={("42", "home"): 1.87},
+                extra_tickets={"dayfun": [leg]},
+            )
+
+        row = saved["rows"][0]
+        self.assertEqual(row["odds_market"], "1.87")
+        self.assertEqual(row["odds_provider"], "the_odds_api")
+        self.assertEqual(row["tickets"], "dayfun")
 
     def test_team_over_15_markets_remain_fun_only(self):
         self.assertIn("home15", bot_btts.FUN_ONLY_MARKETS)
