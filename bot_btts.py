@@ -493,7 +493,7 @@ MONTANTE_MAX_LEGS = 3
 MONTANTE_ALLOWED_MARKETS = SAFE_MARKETS
 # 6.12.0 : 🎯 ticket journée haute fiabilité : exactement 15 matchs différents.
 # Chaque sélection doit avoir une probabilité modèle >= 75 %, une cote réelle
-# >= 1,50 et au moins 5 % de valeur. Aucun ticket n'est complété artificiellement.
+# >= 1,20. Aucun ticket n'est complété artificiellement.
 DAYFUN_ACTIF = True
 DAYFUN_MAX_LEGS = 15
 DAYFUN_SOLID_LEGS = 15            # jusqu'à 15 sélections filtrées
@@ -501,7 +501,7 @@ DAYFUN_BOOST_LEGS = 0             # pas de sélection forcée en supplément
 DAYFUN_MIN_LEGS = 8               # pas de ticket si moins de 8 matchs qualifiés
 DAYFUN_HARD_MIN = 8               # aucun ticket artificiel complété
 DAYFUN_MIN_PROB = 0.75
-DAYFUN_MIN_LEG_ODDS = 1.50
+DAYFUN_MIN_LEG_ODDS = 1.20
 DAYFUN_MARKETS = ("home", "away", "over15")
 DAYFUN_MAX_PROB = 1.0             # la cote réelle, pas la cote juste, fixe le plancher
 DAYFUN_EXTRA_MARKETS = ()
@@ -513,7 +513,7 @@ DAYFUN_TARGET_ODDS = 10.0         # cible indicative, jamais au détriment de la
 # Le ticket journée utilise uniquement des marchés dont les cotes peuvent être
 # suivies sans le marché BTTS additionnel de The Odds API.
 DAYFUN_REQUIRE_REAL_ODDS = True
-DAYFUN_MIN_EDGE = 0.05           # cote réelle >= cote juste + 5 %
+DAYFUN_MIN_EDGE = 0.0            # priorité au taux de réussite, pas à la value
 TICKET_KIND_LABELS = {
     "jour": "Jour", "mega": "Méga fun", "dayfun": "Fun journée", "safe": "Ultra safe",
 }
@@ -2467,8 +2467,8 @@ def build_dayfun(all_results, now, exclude_ids=None):
     """6.12.0 : ticket journée haute fiabilité de 15 matchs distincts.
 
     Chaque marché admissible est d'abord tarifé. On retient ensuite une seule
-    sélection par match, avec probabilité >= 75 %, cote réelle >= 1,50 et
-    marge d'au moins 5 %. Aucun ticket n'est renvoyé si moins de huit matchs
+    sélection par match, avec probabilité >= 75 % et cote réelle >= 1,20.
+    Aucun ticket n'est renvoyé si moins de huit matchs
     passent les filtres ; jusqu'à quinze jambes sont retenues si disponibles."""
     exclude_ids = {str(i) for i in (exclude_ids or [])}
     allowed = set(DAYFUN_MARKETS) | set(DAYFUN_EXTRA_MARKETS)

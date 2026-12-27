@@ -39,10 +39,10 @@ class TicketMarketTests(unittest.TestCase):
         self.assertEqual(bot_btts.DAYFUN_MAX_LEGS, 15)
         self.assertEqual(bot_btts.DAYFUN_SOLID_LEGS, 15)
         self.assertEqual(bot_btts.DAYFUN_MIN_PROB, 0.75)
-        self.assertEqual(bot_btts.DAYFUN_MIN_LEG_ODDS, 1.50)
+        self.assertEqual(bot_btts.DAYFUN_MIN_LEG_ODDS, 1.20)
         self.assertEqual(bot_btts.DAYFUN_MARKETS, ("home", "away", "over15"))
         self.assertTrue(bot_btts.DAYFUN_REQUIRE_REAL_ODDS)
-        self.assertEqual(bot_btts.DAYFUN_MIN_EDGE, 0.05)
+        self.assertEqual(bot_btts.DAYFUN_MIN_EDGE, 0.0)
         self.assertEqual(bot_btts.DAYFUN_BOOST_LEGS, 0)
 
     def test_dayfun_uses_only_high_reliability_markets(self):
@@ -58,7 +58,7 @@ class TicketMarketTests(unittest.TestCase):
             ({"fixture": {"id": "low"}}, {"market": "over15", "prob": 0.75}),
             ({"fixture": {"id": "missing"}}, {"market": "home", "prob": 0.75}),
         ]
-        with patch.object(bot_btts, "real_odds_for", side_effect=[{"over15": 1.49}, {}]):
+        with patch.object(bot_btts, "real_odds_for", side_effect=[{"over15": 1.19}, {}]):
             self.assertEqual(bot_btts.price_dayfun_pool(pool), [])
 
     def test_dayfun_accepts_real_odds_only_with_existing_value_edge(self):
