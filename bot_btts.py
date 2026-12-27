@@ -307,6 +307,11 @@ PRIORS = {
     "over15": 0.75,
 }
 
+# 6.10.1 : recalibration BTTS validée sur une séparation temporelle de
+# l'historique (Brier et log loss meilleurs sur la période de validation).
+# Le modèle brut surestimait la fréquence BTTS d'environ 4 points.
+BTTS_CALIBRATION_OFFSET = -0.04
+
 HISTORY_N = 10
 MIN_HISTORY = 6
 VENUE_N = 6
@@ -621,7 +626,7 @@ MAX_API_CALLS = 600 if MODE_SANS_LIMITE else 350
 MAX_SETTLE_DATES = 8
 PENDING_EXPIRY_DAYS = 7
 FINISHED_STATUSES = {"FT", "AET", "PEN", "PENS", "AP", "AFTER_PEN", "AFTER_ET", "FINISHED"}
-MODEL_VERSION = "6.10.0"
+MODEL_VERSION = "6.10.1"
 MIN_INTERVAL = 0.5
 MAX_RUNTIME_SECONDS = 1080 if MODE_SANS_LIMITE else 600
 TIMEOUT = 20
@@ -1706,6 +1711,7 @@ def estimate(home, away):
         0.75 * p_home * p_away
         + 0.25 * (home["btts"] + away["btts"]) / 2
     )
+    btts = min(max(btts + BTTS_CALIBRATION_OFFSET, 0.01), 0.99)
 
     over15 = (
         0.75 * (1 - math.exp(-total) * (1 + total))
