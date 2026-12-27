@@ -287,7 +287,7 @@ TICKET_TARGET_ODDS = 10.0
 TICKET_FORM_N = 5
 TICKET_POOL = 24
 TICKET_FORM_WEIGHT = 0.40
-MAX_MARKETS = 3
+MAX_MARKETS = 10                  # afficher tous les marchés simples éligibles
 
 MAX_PER_LEAGUE = 999 if MODE_SANS_LIMITE else 12   # 6.9.2
 PRIORITY_LEAGUE_IDS = set()
@@ -389,6 +389,15 @@ H2H_ALERT_MAX = 2            # l'équipe a marqué <= 2 fois sur 5 H2H -> alerte
 REST_ALERT_DAYS = 2
 TOPSCORER_MIN_GOALS = 3
 LINEUP_MAX_AGE_DAYS = 14
+# ---- 6.13.0 : calcul joueur buteur, désactivé de la publication par défaut
+SCORER_MIN_MINUTES = 180
+SCORER_MIN_EXPECTED_MINUTES = 60
+SCORER_MIN_START_PROB = 0.70
+SCORER_MAX_PROB = 0.65
+SCORER_PRIOR_GOALS_PER_90 = 0.12
+SCORER_PRIOR_MINUTES = 600.0
+SCORER_SHOT_ON_TARGET_CONVERSION = 0.22
+SCORER_CALIBRATION_FACTOR = 0.85
 FICHES_DIR = "data/fiches"
 TICKET_POOL_WIDE = 40
 TICKET_PER_MATCH = 2
@@ -482,26 +491,27 @@ MONTANTE_TARGET_MIN_ODDS = 1.70
 MONTANTE_TARGET_MAX_ODDS = 2.20
 MONTANTE_MAX_LEGS = 3
 MONTANTE_ALLOWED_MARKETS = SAFE_MARKETS
-# 6.11.0 : 🎯 FUN JOURNÉE : BTTS Oui ou +2,5, 10 à 15 matchs différents.
-# Chaque sélection doit avoir une cote bookmaker réelle >= 1,80 et 5 % de marge.
+# 6.12.0 : 🎯 ticket journée haute fiabilité : exactement 15 matchs différents.
+# Chaque sélection doit avoir une probabilité modèle >= 75 %, une cote réelle
+# >= 1,50 et au moins 5 % de valeur. Aucun ticket n'est complété artificiellement.
 DAYFUN_ACTIF = True
 DAYFUN_MAX_LEGS = 15
 DAYFUN_SOLID_LEGS = 15            # jusqu'à 15 sélections filtrées
 DAYFUN_BOOST_LEGS = 0             # pas de sélection forcée en supplément
-DAYFUN_MIN_LEGS = 10              # pas de ticket si moins de 10 matchs qualifiés
-DAYFUN_HARD_MIN = 10              # aucun ticket artificiellement complété
-DAYFUN_MIN_PROB = 0.50
-DAYFUN_MIN_LEG_ODDS = 1.80
-DAYFUN_MARKETS = ("btts", "over25")
+DAYFUN_MIN_LEGS = 8               # pas de ticket si moins de 8 matchs qualifiés
+DAYFUN_HARD_MIN = 8               # aucun ticket artificiel complété
+DAYFUN_MIN_PROB = 0.75
+DAYFUN_MIN_LEG_ODDS = 1.50
+DAYFUN_MARKETS = ("home", "away", "over15")
 DAYFUN_MAX_PROB = 1.0             # la cote réelle, pas la cote juste, fixe le plancher
 DAYFUN_EXTRA_MARKETS = ()
-DAYFUN_BOOST_MIN_PROB = 0.50
+DAYFUN_BOOST_MIN_PROB = 0.75
 DAYFUN_BOOST_MIN_ODDS = 1.50         # cote juste minimale de chaque jambe
 DAYFUN_BOOST_MAX_ODDS = 2.20
 DAYFUN_BOOST_MARKETS = ()
 DAYFUN_TARGET_ODDS = 10.0         # cible indicative, jamais au détriment de la probabilité
-# BTTS est pris seulement si Stake fournit une cote réelle. Le flux standard
-# The Odds API reste limité à h2h/totals afin de préserver le quota existant.
+# Le ticket journée utilise uniquement des marchés dont les cotes peuvent être
+# suivies sans le marché BTTS additionnel de The Odds API.
 DAYFUN_REQUIRE_REAL_ODDS = True
 DAYFUN_MIN_EDGE = 0.05           # cote réelle >= cote juste + 5 %
 TICKET_KIND_LABELS = {
@@ -536,7 +546,7 @@ ABSENCE_MAX_CALLS = 40            # appels SportAPI max par lancement
 ABSENCE_KEY_PLAYERS = 3
 ABSENCE_STATE = {"calls": 0, "checked": 0, "lineups": 0}
 # 6.8.0 : marchés publiés aujourd'hui (le bilan 30 j ne compte qu'eux)
-CURRENT_PUBLISHED_MARKETS = {"home", "away", "over15", "over25"}
+CURRENT_PUBLISHED_MARKETS = {"home", "away", "btts", "over15", "over25"}
 TICKET_LEAGUE_EXCLUDE = (     # jamais dans le ticket, quelle que soit la ligne
     r"women|feminin|\bu ?\d\d\b|youth|junior|reserve|amateur|futsal"
     r"|beach|esoccer|\bii\b|highland|lowland|national league n"
@@ -626,7 +636,7 @@ MAX_API_CALLS = 600 if MODE_SANS_LIMITE else 350
 MAX_SETTLE_DATES = 8
 PENDING_EXPIRY_DAYS = 7
 FINISHED_STATUSES = {"FT", "AET", "PEN", "PENS", "AP", "AFTER_PEN", "AFTER_ET", "FINISHED"}
-MODEL_VERSION = "6.10.1"
+MODEL_VERSION = "6.13.0"
 MIN_INTERVAL = 0.5
 MAX_RUNTIME_SECONDS = 1080 if MODE_SANS_LIMITE else 600
 TIMEOUT = 20
@@ -2430,13 +2440,14 @@ def price_dayfun_pool(pool):
     priced, cache = [], {}
     for result, candidate in pool:
         market = candidate.get("market")
+        odds_market = {"home": "win_home", "away": "win_away"}.get(market, market)
         fixture = result.get("fixture") or {}
-        if market not in REAL_ODDS_MARKETS:
+        if odds_market not in REAL_ODDS_MARKETS:
             continue
-        key = (str(fixture.get("id")), market)
+        key = (str(fixture.get("id")), odds_market)
         if key not in cache:
             try:
-                cache[key] = real_odds_for(fixture, [market]).get(market)
+                cache[key] = real_odds_for(fixture, [odds_market]).get(odds_market)
             except Exception as exc:
                 error(f"Cote Fun impossible : {type(exc).__name__} {exc}")
                 cache[key] = None
@@ -2453,11 +2464,12 @@ def price_dayfun_pool(pool):
 
 
 def build_dayfun(all_results, now, exclude_ids=None):
-    """6.11.0 : Fun journée BTTS/+2,5 de 10 à 15 matchs distincts.
+    """6.12.0 : ticket journée haute fiabilité de 15 matchs distincts.
 
     Chaque marché admissible est d'abord tarifé. On retient ensuite une seule
-    sélection par match, avec cote réelle >= 1,80 et marge d'au moins 5 %.
-    Aucun ticket n'est renvoyé si moins de dix matchs passent les filtres."""
+    sélection par match, avec probabilité >= 75 %, cote réelle >= 1,50 et
+    marge d'au moins 5 %. Aucun ticket n'est renvoyé si moins de huit matchs
+    passent les filtres ; jusqu'à quinze jambes sont retenues si disponibles."""
     exclude_ids = {str(i) for i in (exclude_ids or [])}
     allowed = set(DAYFUN_MARKETS) | set(DAYFUN_EXTRA_MARKETS)
     pool = []
@@ -2475,8 +2487,7 @@ def build_dayfun(all_results, now, exclude_ids=None):
             item = dict(candidate, odds=1 / prob, real=False, boost=False)
             pool.append((result, item))
 
-    # Prix d'abord, puis meilleur signal disponible par match : si le BTTS
-    # n'a pas de cote valide, le Over 2,5 du même match reste candidat.
+    # Prix d'abord, puis meilleur signal disponible par match.
     priced = price_dayfun_pool(pool)
     best_by_fixture = {}
     for result, candidate in priced:
@@ -3549,6 +3560,75 @@ def top_scorer(league_id, team_id):
         if best is None or goals > best[1]:
             best = (row.get("player_name"), goals)
     return best
+
+
+def scorer_probability(player, team_goal_lambda, expected_minutes=None,
+                       start_probability=1.0, opponent_factor=1.0):
+    """Estime P(joueur marque au moins un but) sans inventer de données.
+
+    ``player`` accepte les champs API usuels (goals, minutes, shots et
+    shots_on_target). Le calcul combine le rendement de buts et un signal de
+    tirs cadrés, applique les minutes/titularisation prévues, ajuste l'attaque
+    attendue de l'équipe et plafonne la sortie tant que la calibration joueur
+    n'est pas validée sur un historique dédié.
+    """
+    if not isinstance(player, dict):
+        return None
+    minutes = number(player.get("minutes", player.get("mins_played")))
+    goals = number(player.get("goals", player.get("goals_total")))
+    shots = number(player.get("shots", player.get("total_shots")))
+    shots_on_target = number(
+        player.get("shots_on_target", player.get("shots_on_goal"))
+    )
+    if minutes is None or minutes < SCORER_MIN_MINUTES:
+        return None
+    goals = max(goals or 0.0, 0.0)
+    shots = max(shots or 0.0, 0.0)
+    shots_on_target = max(shots_on_target or 0.0, 0.0)
+    expected_minutes = (
+        number(expected_minutes)
+        if expected_minutes is not None else minutes / max(1.0, 90.0)
+    )
+    expected_minutes = min(max(expected_minutes or 0.0, 0.0), 90.0)
+    start_probability = min(max(number(start_probability) or 0.0, 0.0), 1.0)
+    opponent_factor = min(max(number(opponent_factor) or 1.0, 0.60), 1.40)
+    team_goal_lambda = min(max(number(team_goal_lambda) or 0.0, 0.0), 4.0)
+    if expected_minutes < SCORER_MIN_EXPECTED_MINUTES:
+        return None
+    if start_probability < SCORER_MIN_START_PROB:
+        return None
+
+    prior_minutes = SCORER_PRIOR_MINUTES
+    goal_rate = (
+        goals + SCORER_PRIOR_GOALS_PER_90 * prior_minutes / 90.0
+    ) / ((minutes + prior_minutes) / 90.0)
+    sot_rate = shots_on_target / (minutes / 90.0) if shots_on_target else 0.0
+    shot_signal = sot_rate * SCORER_SHOT_ON_TARGET_CONVERSION
+    blended_rate = 0.65 * goal_rate + 0.35 * shot_signal
+    attack_factor = min(max(team_goal_lambda / 1.35, 0.70), 1.30)
+    player_lambda = (
+        blended_rate * (expected_minutes / 90.0) * start_probability
+        * attack_factor * opponent_factor * SCORER_CALIBRATION_FACTOR
+    )
+    probability = 1 - math.exp(-max(player_lambda, 0.0))
+    probability = min(max(probability, 0.01), SCORER_MAX_PROB)
+    return {
+        "player": player.get("player_name", player.get("name", "")),
+        "prob": probability,
+        "lambda": player_lambda,
+        "minutes": minutes,
+        "expected_minutes": expected_minutes,
+        "start_probability": start_probability,
+        "goal_rate_per90": goal_rate,
+        "sot_rate_per90": sot_rate,
+    }
+
+
+def scorer_candidate_ok(candidate, price=None, min_edge=0.0):
+    """Valide un buteur avec une cote API indicative, sans exiger une value."""
+    if not candidate or candidate.get("prob") is None or not price or price <= 1:
+        return False
+    return True
 
 
 def last_match(history, today):

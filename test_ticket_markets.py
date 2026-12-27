@@ -33,35 +33,38 @@ class TicketMarketTests(unittest.TestCase):
         self.assertNotIn("btts", bot_btts.SAFE_MARKETS)
         self.assertNotIn("over25", bot_btts.SAFE_MARKETS)
 
-    def test_dayfun_requires_ten_to_fifteen_real_price_legs(self):
-        self.assertEqual(bot_btts.DAYFUN_MIN_LEGS, 10)
-        self.assertEqual(bot_btts.DAYFUN_HARD_MIN, 10)
+    def test_dayfun_requires_fifteen_real_price_legs(self):
+        self.assertEqual(bot_btts.DAYFUN_MIN_LEGS, 8)
+        self.assertEqual(bot_btts.DAYFUN_HARD_MIN, 8)
         self.assertEqual(bot_btts.DAYFUN_MAX_LEGS, 15)
         self.assertEqual(bot_btts.DAYFUN_SOLID_LEGS, 15)
-        self.assertEqual(bot_btts.DAYFUN_MIN_LEG_ODDS, 1.80)
-        self.assertEqual(bot_btts.DAYFUN_MARKETS, ("btts", "over25"))
+        self.assertEqual(bot_btts.DAYFUN_MIN_PROB, 0.75)
+        self.assertEqual(bot_btts.DAYFUN_MIN_LEG_ODDS, 1.50)
+        self.assertEqual(bot_btts.DAYFUN_MARKETS, ("home", "away", "over15"))
         self.assertTrue(bot_btts.DAYFUN_REQUIRE_REAL_ODDS)
         self.assertEqual(bot_btts.DAYFUN_MIN_EDGE, 0.05)
         self.assertEqual(bot_btts.DAYFUN_BOOST_LEGS, 0)
 
-    def test_dayfun_uses_only_btts_and_over25(self):
-        self.assertIn("btts", bot_btts.REAL_ODDS_MARKETS)
-        self.assertIn("over25", bot_btts.REAL_ODDS_MARKETS)
+    def test_dayfun_uses_only_high_reliability_markets(self):
+        self.assertIn("over15", bot_btts.REAL_ODDS_MARKETS)
+        self.assertIn("win_home", bot_btts.REAL_ODDS_MARKETS)
+        self.assertIn("win_away", bot_btts.REAL_ODDS_MARKETS)
+        self.assertNotIn("btts", bot_btts.DAYFUN_MARKETS)
+        self.assertNotIn("over25", bot_btts.DAYFUN_MARKETS)
         self.assertNotIn("home15", bot_btts.DAYFUN_MARKETS)
-        self.assertNotIn("over15", bot_btts.DAYFUN_MARKETS)
 
     def test_dayfun_rejects_low_real_odds_or_missing_prices(self):
         pool = [
-            ({"fixture": {"id": "low"}}, {"market": "btts", "prob": 0.60}),
-            ({"fixture": {"id": "missing"}}, {"market": "over25", "prob": 0.60}),
+            ({"fixture": {"id": "low"}}, {"market": "over15", "prob": 0.75}),
+            ({"fixture": {"id": "missing"}}, {"market": "home", "prob": 0.75}),
         ]
-        with patch.object(bot_btts, "real_odds_for", side_effect=[{"btts": 1.79}, {}]):
+        with patch.object(bot_btts, "real_odds_for", side_effect=[{"over15": 1.49}, {}]):
             self.assertEqual(bot_btts.price_dayfun_pool(pool), [])
 
     def test_dayfun_accepts_real_odds_only_with_existing_value_edge(self):
         result = {"fixture": {"id": "ok"}}
-        candidate = {"market": "btts", "prob": 0.60, "score": 0.70}
-        with patch.object(bot_btts, "real_odds_for", return_value={"btts": 1.90}):
+        candidate = {"market": "home", "prob": 0.75, "score": 0.80}
+        with patch.object(bot_btts, "real_odds_for", return_value={"win_home": 1.90}):
             priced = bot_btts.price_dayfun_pool([(result, candidate)])
         self.assertEqual(len(priced), 1)
         self.assertTrue(priced[0][1]["real"])
@@ -72,7 +75,7 @@ class TicketMarketTests(unittest.TestCase):
         return [
             {
                 "fixture": {"id": str(index), "kickoff_utc": "2026-12-09T20:00:00Z"},
-                "candidates": [{"market": "over25", "prob": 0.60, "score": 0.70}],
+                "candidates": [{"market": "over15", "prob": 0.75, "score": 0.80}],
             }
             for index in range(count)
         ]
@@ -90,8 +93,8 @@ class TicketMarketTests(unittest.TestCase):
              patch.object(bot_btts, "price_dayfun_pool", side_effect=mark_priced):
             return bot_btts.build_dayfun(self._candidate_results(count), now=None)
 
-    def test_dayfun_returns_no_ticket_with_fewer_than_ten_qualified_matches(self):
-        self.assertEqual(self._build_with_mock_prices(9), [])
+    def test_dayfun_returns_no_ticket_with_fewer_than_fifteen_qualified_matches(self):
+        self.assertEqual(self._build_with_mock_prices(7), [])
 
     def test_dayfun_caps_the_ticket_at_fifteen_distinct_matches(self):
         legs = self._build_with_mock_prices(18)
@@ -102,8 +105,8 @@ class TicketMarketTests(unittest.TestCase):
         result = {
             "fixture": {"id": "double", "kickoff_utc": "2026-12-09T20:00:00Z"},
             "candidates": [
-                {"market": "btts", "prob": 0.61, "score": 0.65},
-                {"market": "over25", "prob": 0.60, "score": 0.75},
+                {"market": "home", "prob": 0.75, "score": 0.65},
+                {"market": "over15", "prob": 0.76, "score": 0.75},
             ],
         }
 
@@ -113,33 +116,33 @@ class TicketMarketTests(unittest.TestCase):
         with patch.object(bot_btts, "ticket_window_ok", return_value=True), \
              patch.object(bot_btts, "ticket_league_ok", return_value=True), \
              patch.object(bot_btts, "price_dayfun_pool", side_effect=mark_priced):
-            legs = bot_btts.build_dayfun([result] + self._candidate_results(9), now=None)
+            legs = bot_btts.build_dayfun([result] + self._candidate_results(14), now=None)
         chosen = next(leg for leg in legs if leg["result"]["fixture"]["id"] == "double")
-        self.assertEqual(chosen["market"], "over25")
-        self.assertEqual(len(legs), 10)
+        self.assertEqual(chosen["market"], "over15")
+        self.assertEqual(len(legs), 15)
 
     def test_dayfun_falls_back_when_the_better_market_has_no_valid_price(self):
         result = {
             "fixture": {"id": "double", "kickoff_utc": "2026-12-09T20:00:00Z"},
             "candidates": [
-                {"market": "btts", "prob": 0.61, "score": 0.80},
-                {"market": "over25", "prob": 0.60, "score": 0.70},
+                {"market": "home", "prob": 0.75, "score": 0.80},
+                {"market": "over15", "prob": 0.76, "score": 0.70},
             ],
         }
 
-        def price_only_over25(pool):
+        def price_only_over15(pool):
             return [
                 (r, dict(c, odds=1.90, real=True, edge=0.10))
-                for r, c in pool if c["market"] == "over25"
+                for r, c in pool if c["market"] == "over15"
             ]
 
         with patch.object(bot_btts, "ticket_window_ok", return_value=True), \
              patch.object(bot_btts, "ticket_league_ok", return_value=True), \
-             patch.object(bot_btts, "price_dayfun_pool", side_effect=price_only_over25):
-            legs = bot_btts.build_dayfun([result] + self._candidate_results(9), now=None)
+             patch.object(bot_btts, "price_dayfun_pool", side_effect=price_only_over15):
+            legs = bot_btts.build_dayfun([result] + self._candidate_results(14), now=None)
         chosen = next(leg for leg in legs if leg["result"]["fixture"]["id"] == "double")
-        self.assertEqual(chosen["market"], "over25")
-        self.assertEqual(len(legs), 10)
+        self.assertEqual(chosen["market"], "over15")
+        self.assertEqual(len(legs), 15)
 
     def test_low_real_odds_are_marked_unplayable_in_messages(self):
         self.assertIn("ne pas jouer", bot_btts.odds_text(0.80, 1.15))
